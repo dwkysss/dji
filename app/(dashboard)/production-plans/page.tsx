@@ -9,14 +9,16 @@ import {
   upsertBatchProductionPlans,
   getRecentPlansByMachine,
   checkDuplicateProductionPlans,
+  getPlansSupplementData,
   type DuplicatePotonganConflict,
   type PlanSortBy,
 } from "@/actions/plan-actions";
 import { getMachineConfigs, getAllMaxPanelConfigs } from "@/actions/machine-config-actions";
 import { REGISTERED_MACHINES } from "@/lib/constants";
-import { FileSpreadsheet, Plus, Edit, Trash2, RefreshCw, X, Save, Search, QrCode, Printer, Layers, Factory, CheckSquare, AlertTriangle, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
+import { FileSpreadsheet, FileText, Plus, Edit, Trash2, RefreshCw, X, Save, Search, QrCode, Printer, Layers, Factory, CheckSquare, AlertTriangle, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import ProductionPlanBarcodeModal, { PlanBarcodeData } from "@/components/modals/ProductionPlanBarcodeModal";
 import BatchA4BarcodeModal from "@/components/modals/BatchA4BarcodeModal";
+import { generateBarcodeSupplementPdf } from "@/lib/barcode-supplement-pdf";
 
 export default function ProductionPlansPage() {
   const [plans, setPlans] = useState<any[]>([]);
@@ -155,6 +157,61 @@ export default function ProductionPlansPage() {
     setIsBatchBarcodeOpen(true);
   };
 
+  const enrichAndGenerateSupplementPdf = async (items: PlanBarcodeData[]) => {
+    if (items.length === 0) return;
+    try {
+      const res = await getPlansSupplementData(
+        items.map((item) => ({
+          nomor_mc: String(item.nomor_mc || ""),
+          potongan_ke: Number(item.potongan_ke || 0),
+          is_meter: item.input_type === "METER",
+        }))
+      );
+      const metricsMap = res.success && res.data ? res.data : {};
+      const enriched: PlanBarcodeData[] = items.map((item) => {
+        const key = `${String(item.nomor_mc || "").trim().toUpperCase()}::${Number(item.potongan_ke)}`;
+        const m = metricsMap[key];
+        if (!m) return item;
+        return {
+          ...item,
+          tanggal_potong: m.tanggal_potong || item.tanggal_potong,
+          jumlah: m.jumlah || item.jumlah,
+          berat_kain: m.berat_kain || item.berat_kain,
+          grade: m.grade || item.grade,
+          grade_a: m.grade_a ?? item.grade_a,
+          grade_b: m.grade_b ?? item.grade_b,
+          grade_bs: m.grade_bs ?? item.grade_bs,
+        };
+      });
+      generateBarcodeSupplementPdf(enriched);
+    } catch (err) {
+      console.error("Gagal mengambil data pelengkap aktual, fallback ke template kosong:", err);
+      generateBarcodeSupplementPdf(items);
+    }
+  };
+
+  const handleDownloadSelectedSupplementPdf = async () => {
+    const selected: PlanBarcodeData[] = plans
+      .filter((p) => selectedPlanIds.has(String(p.id)))
+      .map((p) => {
+        const mcKey = String(p.nomor_mc || "").toUpperCase();
+        const isMeter =
+          p.input_type === "METER" ||
+          machineConfigs[mcKey]?.input_type === "METER" ||
+          mcKey.startsWith("R11") ||
+          mcKey.startsWith("R12") ||
+          mcKey.startsWith("R16") ||
+          mcKey.startsWith("T");
+        return {
+          ...p,
+          input_type: isMeter ? "METER" : "PANEL",
+        };
+      });
+
+    if (selected.length === 0) return;
+    await enrichAndGenerateSupplementPdf(selected);
+  };
+
   const handleOpenRangePrintModal = () => {
     setRangePrintMc(
       machineNoFilter && machineNoFilter !== "ALL"
@@ -218,6 +275,28 @@ export default function ProductionPlansPage() {
     setIsRangePrintOpen(false);
     setBatchBarcodePlans(chosen);
     setIsBatchBarcodeOpen(true);
+  };
+
+  const handleConfirmRangeSupplementPdf = async () => {
+    if (!rangePrintResults || rangePrintResults.length === 0) return;
+    const chosen: PlanBarcodeData[] = rangePrintResults
+      .filter((p) => rangePrintCheckedIds.has(String(p.id)))
+      .map((p) => {
+        const mcKey = String(p.nomor_mc || "").toUpperCase();
+        const isMeter =
+          p.input_type === "METER" ||
+          machineConfigs[mcKey]?.input_type === "METER" ||
+          mcKey.startsWith("R11") ||
+          mcKey.startsWith("R12") ||
+          mcKey.startsWith("R16") ||
+          mcKey.startsWith("T");
+        return {
+          ...p,
+          input_type: isMeter ? "METER" : "PANEL",
+        };
+      });
+    if (chosen.length === 0) return;
+    await enrichAndGenerateSupplementPdf(chosen);
   };
   
   const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
@@ -722,6 +801,15 @@ export default function ProductionPlansPage() {
                 >
                   <Printer className="w-3 h-3" />
                   <span>Cetak A4</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSelectedSupplementPdf}
+                  className="px-2.5 py-1 rounded-lg bg-[#0070bc] hover:bg-[#005a96] text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Cetak PDF Lembar Pelengkap (Header Desain/Order di atas + Tabel Potongan di bawah)"
+                >
+                  <FileText className="w-3 h-3" />
+                  <span>PDF Pelengkap</span>
                 </button>
                 <button
                   type="button"
@@ -2165,7 +2253,7 @@ export default function ProductionPlansPage() {
             </div>
 
             {/* Footer */}
-            <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between gap-2 bg-slate-50/80">
+            <div className="px-5 py-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/80">
               <button
                 type="button"
                 onClick={() => setIsRangePrintOpen(false)}
@@ -2173,15 +2261,27 @@ export default function ProductionPlansPage() {
               >
                 Tutup
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmRangePrintA4}
-                disabled={rangePrintCheckedIds.size === 0}
-                className="px-4 py-2 text-xs font-black text-white bg-[#0070bc] hover:bg-[#005a96] rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Lanjut Cetak A4 ({rangePrintCheckedIds.size})</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleConfirmRangeSupplementPdf}
+                  disabled={rangePrintCheckedIds.size === 0}
+                  className="px-3.5 py-2 text-xs font-bold text-[#0070bc] bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Cetak PDF Lembar Pelengkap untuk potongan yang dipilih"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Cetak PDF Pelengkap ({rangePrintCheckedIds.size})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmRangePrintA4}
+                  disabled={rangePrintCheckedIds.size === 0}
+                  className="px-4 py-2 text-xs font-black text-white bg-[#0070bc] hover:bg-[#005a96] rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Lanjut Cetak A4 ({rangePrintCheckedIds.size})</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

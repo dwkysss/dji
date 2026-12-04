@@ -57,9 +57,15 @@ export const productionFormSchemaBase = z.object({
     .string()
     .optional()
     .nullable()
-    .refine((val) => !val || /^\d+$/.test(val) || val.toUpperCase() === "POTONG KAIN", {
-      message: "Nomor panel harus berupa angka positif",
-    }),
+    .refine(
+      (val) =>
+        !val ||
+        /^\d+$/.test(val) ||
+        ["POTONG KAIN", "BS AKHIR", "BS AWAL"].includes(val.trim().toUpperCase()),
+      {
+        message: "Nomor panel harus berupa angka positif",
+      }
+    ),
   isPanelGagal: z.boolean().optional(),
   isCutOnly: z.boolean().optional(),
   course: z.string().optional().nullable(),

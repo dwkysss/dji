@@ -674,11 +674,37 @@ export async function getMonthlyMachineReport(
         }
       }
 
-      // Add downtime ONLY ONCE per header (skip BS AWAL and BS AKHIR so they never duplicate panel downtime)
+      // Add downtime ONLY ONCE per header.
+      // Skip BS AWAL always. For BS AKHIR, include its dedicated Potong Kain downtime UNLESS it's a legacy copy with identical timestamp+downtime as another panel.
       if (!processedHeaders.has(header.id)) {
         processedHeaders.add(header.id);
-        if (!isBsAwalAkhir) {
-          team.downtime_detik += (header.total_downtime_detik || 0);
+        const isBsAkhirHeader = String(header.panel_no || "").trim().toUpperCase() === "BS AKHIR";
+        const isBsAwalHeader = String(header.panel_no || "").trim().toUpperCase() === "BS AWAL";
+        if (!isBsAwalHeader) {
+          let shouldAddDt = true;
+          if (isBsAkhirHeader) {
+            const dtVal = Number(header.total_downtime_detik || 0);
+            if (dtVal <= 0) {
+              shouldAddDt = false;
+            } else {
+              // Hindari double-count pada data historis lama saat BS AKHIR menyalin tanggal_jam & downtime panel terakhir
+              const hasSameTimestampPanel = (data || []).some((other: any) => {
+                const oh = other.production_headers;
+                if (!oh || oh.id === header.id) return false;
+                const op = String(oh.panel_no || "").trim().toUpperCase();
+                if (op === "BS AWAL" || op === "BS AKHIR") return false;
+                return (
+                  oh.potongan_ke === header.potongan_ke &&
+                  oh.tanggal_jam === header.tanggal_jam &&
+                  Number(oh.total_downtime_detik || 0) === dtVal
+                );
+              });
+              if (hasSameTimestampPanel) shouldAddDt = false;
+            }
+          }
+          if (shouldAddDt) {
+            team.downtime_detik += (header.total_downtime_detik || 0);
+          }
         }
         
         if (header.panel_no === "METERAN") {

@@ -218,43 +218,76 @@ export async function archiveBatchPdfToDrive(params: {
     const generated = generateLhpPdfBase64(batch);
     const folderPath = [generated.folderYear, generated.folderMonth, generated.folderMachine];
 
-    const res = await fetch(endpoint.url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      redirect: "follow",
-      body: JSON.stringify({
-        action: "upload_pdf",
-        rootFolderId: endpoint.spreadsheetId || "",
-        folderPath,
-        fileName: generated.fileName,
-        pdfBase64: generated.pdfBase64,
-      }),
+    const payloadBody = JSON.stringify({
+      action: "upload_pdf",
+      rootFolderId: endpoint.spreadsheetId || "",
+      folderPath,
+      fileName: generated.fileName,
+      pdfBase64: generated.pdfBase64,
     });
 
-    const rawText = await res.text();
-    let parsed: any = null;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      return {
-        success: false,
-        error: `Respon Google Drive Script bukan JSON (HTTP ${res.status}). Pastikan Web App sudah di-deploy ulang dengan akses "Anyone".`,
-      };
+    const maxAttempts = 3;
+    const retryDelaysMs = [2000, 5000];
+    let lastError = "Gagal mengunggah PDF ke Google Drive.";
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await fetch(endpoint.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          redirect: "follow",
+          body: payloadBody,
+        });
+
+        const rawText = await res.text();
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          const isTransient = res.status >= 500 || res.status === 429;
+          lastError = `Respon Google Drive Script bukan JSON (HTTP ${res.status}). Pastikan Web App sudah di-deploy ulang dengan akses "Anyone".`;
+          if (isTransient && attempt < maxAttempts) {
+            console.warn(
+              `[Drive PDF] Transient HTTP ${res.status} untuk ${generated.fileName} (percobaan ${attempt}/${maxAttempts}), retry dalam ${retryDelaysMs[attempt - 1]}ms...`
+            );
+            await new Promise((r) => setTimeout(r, retryDelaysMs[attempt - 1]));
+            continue;
+          }
+          return { success: false, error: lastError };
+        }
+
+        if (parsed?.status === "success") {
+          return {
+            success: true,
+            fileUrl: parsed.fileUrl || "",
+            fileName: parsed.fileName || generated.fileName,
+            folderPath: parsed.folderPath || folderPath.join(" / "),
+          };
+        }
+
+        lastError = parsed?.message || "Gagal mengunggah PDF ke Google Drive.";
+        if (attempt < maxAttempts) {
+          console.warn(
+            `[Drive PDF] Gagal upload ${generated.fileName} (percobaan ${attempt}/${maxAttempts}): ${lastError}. Retry...`
+          );
+          await new Promise((r) => setTimeout(r, retryDelaysMs[attempt - 1]));
+          continue;
+        }
+        return { success: false, error: lastError };
+      } catch (fetchErr: any) {
+        lastError = fetchErr?.message || "Koneksi ke Google Drive Script gagal.";
+        if (attempt < maxAttempts) {
+          console.warn(
+            `[Drive PDF] Network error untuk ${generated.fileName} (percobaan ${attempt}/${maxAttempts}): ${lastError}. Retry...`
+          );
+          await new Promise((r) => setTimeout(r, retryDelaysMs[attempt - 1]));
+          continue;
+        }
+        return { success: false, error: lastError };
+      }
     }
 
-    if (parsed?.status === "success") {
-      return {
-        success: true,
-        fileUrl: parsed.fileUrl || "",
-        fileName: parsed.fileName || generated.fileName,
-        folderPath: parsed.folderPath || folderPath.join(" / "),
-      };
-    }
-
-    return {
-      success: false,
-      error: parsed?.message || "Gagal mengunggah PDF ke Google Drive.",
-    };
+    return { success: false, error: lastError };
   } catch (err: any) {
     console.error("[Drive PDF] Error archiveBatchPdfToDrive:", err);
     return { success: false, error: err?.message || "Gagal mengunggah PDF ke Google Drive." };

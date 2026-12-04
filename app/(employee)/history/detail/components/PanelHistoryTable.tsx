@@ -467,7 +467,9 @@ export default function PanelHistoryTable({
           if (isIstirahatOnly) {
             // No extra defect parsing needed for pure istirahat row
           } else {
-            const isTambahanQc = !!detail.keterangan_cacat?.includes("[TAMBAHAN QC]") || detail.jml_hasil_produksi === 0 || detail.status_inspeksi === "BS";
+            const isTambahanQc =
+              !!detail.keterangan_cacat?.includes("[TAMBAHAN QC]") ||
+              (!isBsAkhir && (detail.jml_hasil_produksi === 0 || detail.status_inspeksi === "BS"));
             let matchedEvents: any[] = [];
             
             if (!isTambahanQc && actualDowntimeRecords && actualDowntimeRecords.length > 0) {
@@ -510,6 +512,12 @@ export default function PanelHistoryTable({
               if (totalSeconds > 0) {
                 downtimeDisplay = formatDurationSmart(totalSeconds, { zeroText: "-" });
               }
+            } else if (
+              isBsAkhir &&
+              (detail.pcs_index === 1 || detail.pcs_index === "1" || !detail.pcs_index) &&
+              Number(itemHeader?.total_downtime_detik || 0) > 0
+            ) {
+              downtimeDisplay = formatDurationSmart(Number(itemHeader.total_downtime_detik), { zeroText: "-" });
             }
 
             // isBsAwal, isBsAkhir, isSisa hoisted to outer row scope

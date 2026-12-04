@@ -22,7 +22,7 @@ export async function getBatchesForBarcode(filters: {
           detail:production_details (
             id, pcs_index, final_inspection_id, keterangan_cacat, kategori_masalah, detail_masalah, jml_hasil_produksi,
             header:production_headers (
-              id, panel_no, nomor_mc, design_id, potongan_ke, no_order_barang, no_customer, tgl, meter_awal, meter_akhir
+              id, panel_no, nomor_mc, design_id, potongan_ke, no_order_barang, no_customer, tgl, tanggal_potong, meter_awal, meter_akhir
             ),
             qc_items:qc_inspection_items (
               batch:qc_inspection_batches ( berat_kain )
@@ -102,6 +102,19 @@ export async function getBatchesForBarcode(filters: {
           ? gradeResult.overallGrade
           : "A";
 
+        // Find tanggal_potong from any item header if present
+        let tglPotong = header.tanggal_potong || "";
+        if (!tglPotong) {
+          for (const itm of (batch.items || [])) {
+            const itmDetail = Array.isArray(itm.detail) ? itm.detail[0] : itm.detail;
+            const itmHdr = Array.isArray(itmDetail?.header) ? itmDetail?.header[0] : itmDetail?.header;
+            if (itmHdr?.tanggal_potong) {
+              tglPotong = itmHdr.tanggal_potong;
+              break;
+            }
+          }
+        }
+
         formattedList.push({
           id: batch.id,
           batch_id: batch.id,
@@ -111,9 +124,13 @@ export async function getBatchesForBarcode(filters: {
           potongan_ke: batch.potongan_ke,
           no_order_barang: header.no_order_barang || "-",
           no_customer: header.no_customer || "-",
-          tgl: batch.tanggal_mending || header.tgl || "-",
+          tgl: tglPotong || batch.tanggal_mending || header.tgl || "-",
+          tanggal_potong: tglPotong || header.tgl || "-",
           berat_kain: berat,
           jumlah_panel: isMeteran ? (batch.mending_grade_a || 1) : (batch.total_panel || batch.items?.length || 1),
+          grade_a: isMeteran ? null : Number(batch.mending_grade_a ?? 0),
+          grade_b: isMeteran ? null : Number(batch.mending_grade_b ?? 0),
+          grade_bs: isMeteran ? null : Number(batch.mending_grade_bs ?? 0),
           overall_grade: overallGrade,
           is_meteran: isMeteran,
         });
@@ -122,7 +139,7 @@ export async function getBatchesForBarcode(filters: {
 
     // 3. Fallback: also check production headers for any completed mending not yet in mending_batches
     let fallbackQuery = supabase.from("production_headers").select(`
-      id, nomor_mc, design_id, potongan_ke, no_order_barang, no_customer, tgl, panel_no, meter_akhir,
+      id, nomor_mc, design_id, potongan_ke, no_order_barang, no_customer, tgl, tanggal_potong, panel_no, meter_akhir,
       production_details!inner (
         id, pcs_index, status_mending, keterangan_cacat, kategori_masalah, detail_masalah, final_inspection_id,
         qc_inspection_items ( qc_inspection_batches ( berat_kain ) ),
@@ -187,6 +204,18 @@ export async function getBatchesForBarcode(filters: {
           ? gradeResult.overallGrade
           : "A";
 
+        let countA = 0;
+        let countB = 0;
+        let countBS = 0;
+        if (!isMeteran) {
+          for (const d of details) {
+            const hm = String(d.mending_items?.[0]?.hasil_mending || d.status_mending || "").toUpperCase().trim();
+            if (hm.includes("BS")) countBS++;
+            else if (hm === "B" || hm.includes("GRADE B")) countB++;
+            else if (hm === "A" || hm.includes("GRADE A")) countA++;
+          }
+        }
+
         formattedList.push({
           id: firstDetail.id,
           batch_id: firstDetail.id,
@@ -196,9 +225,13 @@ export async function getBatchesForBarcode(filters: {
           potongan_ke: header.potongan_ke,
           no_order_barang: header.no_order_barang || "-",
           no_customer: header.no_customer || "-",
-          tgl: header.tgl || "-",
+          tgl: header.tanggal_potong || header.tgl || "-",
+          tanggal_potong: header.tanggal_potong || header.tgl || "-",
           berat_kain: berat,
           jumlah_panel: isMeteran ? (header.meter_akhir || 1) : details.length,
+          grade_a: isMeteran ? null : countA,
+          grade_b: isMeteran ? null : countB,
+          grade_bs: isMeteran ? null : countBS,
           overall_grade: overallGrade,
           is_meteran: isMeteran,
         });

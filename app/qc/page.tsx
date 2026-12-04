@@ -1543,77 +1543,7 @@ export default function QCPage() {
                 </>
               )}
 
-              {/* Floating / Sticky Bulk Action Bar */}
-              {selectedDetailIds.length > 0 && (
-                <div className="sticky bottom-4 z-40 mx-4 my-2 p-3.5 bg-slate-900/95 backdrop-blur-md rounded-2xl shadow-2xl border border-slate-700/80 text-white flex flex-wrap items-center justify-between gap-3 animate-in slide-in-from-bottom-5 duration-300">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-400 border border-sky-500/30 flex items-center justify-center font-black text-sm">
-                      {selectedDetailIds.length}
-                    </div>
-                    <div>
-                      <h4 className="font-extrabold text-sm text-white">
-                        {selectedDetailIds.length} {isMeteranBatch ? "Titik Meter" : "Panel"} Dipilih
-                      </h4>
-                      <p className="text-[11px] text-slate-400">
-                        Beri keterangan cacat atau ubah status inspeksi secara massal
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => setIsBulkEditOpen(true)}
-                      className="px-4 py-2 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 text-white rounded-xl font-extrabold text-xs shadow-md flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Beri Keterangan & Cacat Bersama
-                    </button>
-
-                    <div className="h-6 w-px bg-slate-700 mx-1 hidden sm:block"></div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleBulkSetGrade(1)}
-                      className="px-3 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
-                      title="Set Grade Pass untuk semua yang terpilih"
-                    >
-                      <CheckCircle className="w-3.5 h-3.5" />
-                      ✓ Ceklis Semua
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleBulkSetGrade(3)}
-                      className="px-3 py-2 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
-                      title="Set Grade Silang untuk semua yang terpilih"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      ✗ Silang Semua
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleBulkSetGrade(4)}
-                      className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-rose-400 border border-slate-600 rounded-xl font-black text-xs flex items-center gap-1.5 transition-all cursor-pointer"
-                      title="Set Grade BS untuk semua yang terpilih"
-                    >
-                      BS Semua
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setSelectedDetailIds([])}
-                      className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-all cursor-pointer"
-                      title="Batal Pilih"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div data-tour="qc-inspection-submit" className="p-3.5 sm:p-5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row justify-end">
+              <div data-tour="qc-inspection-submit" className={`p-3.5 sm:p-5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row justify-end ${selectedDetailIds.length > 0 ? "pb-28 sm:pb-24" : ""}`}>
                 <button
                   disabled={!isAllSelected}
                   onClick={() => setIsModalOpen(true)}
@@ -1627,6 +1557,78 @@ export default function QCPage() {
             </>
           )}
         </div>
+
+        {/* Floating Bulk Action Bar (fixed di bawah viewport agar selalu terlihat saat scroll) */}
+        {selectedDetailIds.length > 0 && (
+          <div className="fixed inset-x-0 bottom-3 sm:bottom-5 z-50 px-3 sm:px-6 md:pl-[6.5rem] pointer-events-none flex justify-center">
+            <div className="pointer-events-auto w-full max-w-5xl p-3 sm:p-3.5 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl shadow-[#0070bc]/15 border border-sky-200/90 ring-1 ring-[#0070bc]/10 text-slate-800 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 animate-in slide-in-from-bottom-5 duration-200">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="w-9 h-9 shrink-0 rounded-xl bg-[#0070bc] text-white shadow-sm shadow-[#0070bc]/30 flex items-center justify-center font-black text-sm">
+                  {selectedDetailIds.length}
+                </div>
+                <div className="min-w-0">
+                  <h4 className="font-extrabold text-xs sm:text-sm text-slate-800 truncate">
+                    {selectedDetailIds.length} {isMeteranBatch ? "Titik Meter" : "Panel"} Dipilih
+                  </h4>
+                  <p className="text-[11px] text-slate-500 hidden sm:block">
+                    Beri keterangan cacat atau ubah status inspeksi secara massal
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkEditOpen(true)}
+                  className="px-3.5 sm:px-4 py-2 bg-[#0070bc] hover:bg-[#004777] text-white rounded-xl font-bold text-xs shadow-sm shadow-[#0070bc]/25 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                >
+                  <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Beri Keterangan & Cacat Bersama</span>
+                </button>
+
+                <div className="h-6 w-px bg-slate-200 mx-0.5 hidden md:block"></div>
+
+                <button
+                  type="button"
+                  onClick={() => handleBulkSetGrade(1)}
+                  className="px-2.5 sm:px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                  title="Set Grade Pass untuk semua yang terpilih"
+                >
+                  <CheckCircle className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                  <span>Ceklis Semua</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleBulkSetGrade(3)}
+                  className="px-2.5 sm:px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                  title="Set Grade Silang untuk semua yang terpilih"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                  <span>Silang Semua</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleBulkSetGrade(4)}
+                  className="px-2.5 sm:px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl font-black text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                  title="Set Grade BS untuk semua yang terpilih"
+                >
+                  BS Semua
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedDetailIds([])}
+                  className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
+                  title="Batal Pilih"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Cancel QC Confirmation Modal */}
         {isCancelConfirmOpen && (

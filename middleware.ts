@@ -18,6 +18,12 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(`https://${host}${request.nextUrl.pathname}${request.nextUrl.search}`, 301);
   }
 
+  // 3. Kecualikan Remote MCP Server (/api/mcp) dari middleware cookie/session login web
+  //    agar klien AI (Claude Custom Connector / ChatGPT) mengakses langsung via MCP_API_KEY
+  if (request.nextUrl.pathname.startsWith("/api/mcp")) {
+    return NextResponse.next();
+  }
+
   try {
     const response = await updateSession(request);
     if (!isIpAddress) {

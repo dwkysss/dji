@@ -69,14 +69,19 @@ interface LabelItem {
   key: string;
   mcClean: string;
   potongan_ke: number;
+  isMeter: boolean;
   design_id: string;
+  no_order_barang: string;
   no_customer: string;
   mcPotText: string;
   pcsRollText: string;
   jumlahText: string;
   beratKainText: string;
-  tanggalText: string;
+  tanggalPotongText: string;
   gradeText: string;
+  gradeAText: string;
+  gradeBText: string;
+  gradeBsText: string;
   trackPath: string;
   qrTrackingUrl: string;
 }
@@ -94,6 +99,7 @@ export default function BatchA4BarcodeModal({
 }: BatchA4BarcodeModalProps) {
   const [gridPreset, setGridPreset] = useState<GridPresetKey>("2x2");
   const [expandAllPcs, setExpandAllPcs] = useState<boolean>(true);
+  const [cutAndStack, setCutAndStack] = useState<boolean>(true);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -117,6 +123,7 @@ export default function BatchA4BarcodeModal({
             mcClean.startsWith("T")));
 
       const designText = cleanVal(plan.design_id);
+      const noOrderText = cleanVal(plan.no_order_barang);
       const noCustomerText = cleanVal(plan.no_customer);
       const jumlahRaw = cleanVal(plan.jumlah);
       const jumlahText = jumlahRaw
@@ -131,8 +138,11 @@ export default function BatchA4BarcodeModal({
             ? beratRaw
             : `${beratRaw} Kg`
           : "";
-      const tanggalText = cleanVal(plan.tanggal);
+      const tanggalPotongText = cleanVal(plan.tanggal_potong || plan.tanggal);
       const gradeText = cleanVal(plan.grade);
+      const gradeAText = cleanVal(plan.grade_a);
+      const gradeBText = cleanVal(plan.grade_b);
+      const gradeBsText = cleanVal(plan.grade_bs);
 
       const totalPcs = Math.max(1, Number(plan.pcs_count) || 1);
       const countToGenerate = expandAllPcs && totalPcs > 1 ? totalPcs : 1;
@@ -153,14 +163,19 @@ export default function BatchA4BarcodeModal({
           key: `${mcClean}-${plan.potongan_ke}-pcs${i}-${items.length}`,
           mcClean,
           potongan_ke: plan.potongan_ke,
+          isMeter: Boolean(isMeter),
           design_id: designText,
+          no_order_barang: noOrderText,
           no_customer: noCustomerText,
-          mcPotText: `MC ${mcClean} / Pot ${plan.potongan_ke}`,
+          mcPotText: `${mcClean} / Pot ${plan.potongan_ke}`,
           pcsRollText,
           jumlahText,
           beratKainText,
-          tanggalText,
+          tanggalPotongText,
           gradeText,
+          gradeAText,
+          gradeBText,
+          gradeBsText,
           trackPath,
           qrTrackingUrl: `${publicBaseUrl}${trackPath}`,
         });
@@ -170,13 +185,31 @@ export default function BatchA4BarcodeModal({
     return items;
   }, [plans, expandAllPcs, publicBaseUrl]);
 
-  const pages: LabelItem[][] = useMemo(() => {
-    const result: LabelItem[][] = [];
-    for (let i = 0; i < labelItems.length; i += preset.perPage) {
+  const pages: (LabelItem | null)[][] = useMemo(() => {
+    const total = labelItems.length;
+    if (total === 0) return [];
+    const totalPages = Math.ceil(total / preset.perPage);
+    const result: (LabelItem | null)[][] = [];
+
+    if (cutAndStack && totalPages > 1) {
+      // Cut-and-Stack imposition: slot s pada lembar p berisi index (s * totalPages + p)
+      // Sehingga setelah tumpukan A4 dibelah sekali & ditumpuk, nomor potongan langsung berurutan!
+      for (let p = 0; p < totalPages; p++) {
+        const pageSlots: (LabelItem | null)[] = [];
+        for (let s = 0; s < preset.perPage; s++) {
+          const idx = s * totalPages + p;
+          pageSlots.push(idx < total ? labelItems[idx] : null);
+        }
+        result.push(pageSlots);
+      }
+      return result;
+    }
+
+    for (let i = 0; i < total; i += preset.perPage) {
       result.push(labelItems.slice(i, i + preset.perPage));
     }
     return result;
-  }, [labelItems, preset.perPage]);
+  }, [labelItems, preset.perPage, cutAndStack]);
 
   const hasAnyMultiPcs = useMemo(
     () => plans.some((p) => Number(p.pcs_count || 1) > 1),
@@ -227,6 +260,9 @@ export default function BatchA4BarcodeModal({
       .map((pageItems, pageIdx) => {
         const cardsHtml = pageItems
           .map((item) => {
+            if (!item) {
+              return `<div class="cell cell-empty"></div>`;
+            }
             const qrSvg = svgMap.get(item.key) || "";
             const pv = (v: string) => (v ? v : "&nbsp;");
 
@@ -237,7 +273,7 @@ export default function BatchA4BarcodeModal({
                     <div class="brand">
                       <img src="${logoUrl}" alt="DJI" class="brand-logo" />
                     </div>
-                    <div class="mc-badge">MC ${item.mcClean} • POT ${item.potongan_ke}</div>
+                    <div class="mc-badge">${item.mcClean} • POT ${item.potongan_ke}</div>
                   </div>
                   <div class="card-body">
                     <div class="left-col">
@@ -251,12 +287,22 @@ export default function BatchA4BarcodeModal({
                     </div>
                     <div class="info-col">
                       <div class="row"><span class="lbl">Desain:</span><span class="val">${pv(item.design_id)}</span></div>
-                      <div class="row"><span class="lbl">No Customer:</span><span class="val">${pv(item.no_customer)}</span></div>
+                      <div class="row"><span class="lbl">No. Order:</span><span class="val">${pv(item.no_order_barang)}</span></div>
+                      <div class="row"><span class="lbl">Customer:</span><span class="val">${pv(item.no_customer)}</span></div>
                       <div class="row"><span class="lbl">Mesin / Potongan:</span><span class="val">${item.mcPotText}</span></div>
                       <div class="row"><span class="lbl">PCS / Roll:</span><span class="val">${item.pcsRollText}</span></div>
-                      <div class="row"><span class="lbl">Jumlah:</span><span class="val">${pv(item.jumlahText)}</span></div>
+                      <div class="row"><span class="lbl">${item.isMeter ? "Jumlah Meter:" : "Jumlah Panel:"}</span><span class="val">${pv(item.jumlahText)}</span></div>
                       <div class="row"><span class="lbl">Berat Kain:</span><span class="val">${pv(item.beratKainText)}</span></div>
-                      <div class="row"><span class="lbl">Tanggal:</span><span class="val">${pv(item.tanggalText)}</span></div>
+                      <div class="row"><span class="lbl">Tgl Potong:</span><span class="val">${pv(item.tanggalPotongText)}</span></div>
+                      ${
+                        !item.isMeter
+                          ? `<div class="grade-breakdown">
+                              <div class="gb-col"><div class="gb-hdr">A</div><div class="gb-val">${pv(item.gradeAText)}</div></div>
+                              <div class="gb-col"><div class="gb-hdr">B</div><div class="gb-val">${pv(item.gradeBText)}</div></div>
+                              <div class="gb-col"><div class="gb-hdr">BS</div><div class="gb-val">${pv(item.gradeBsText)}</div></div>
+                            </div>`
+                          : ""
+                      }
                     </div>
                   </div>
                 </div>
@@ -451,6 +497,43 @@ export default function BatchA4BarcodeModal({
               text-align: right;
               word-break: break-word;
             }
+            .grade-breakdown {
+              margin-top: 1.2mm;
+              width: 100%;
+              border: 1.1pt solid #0f172a;
+              border-radius: 1.6mm;
+              overflow: hidden;
+              display: grid;
+              grid-template-columns: repeat(3, 1fr);
+              background: #ffffff;
+            }
+            .gb-col {
+              display: flex;
+              flex-direction: column;
+              border-right: 0.9pt solid #0f172a;
+            }
+            .gb-col:last-child {
+              border-right: none;
+            }
+            .gb-hdr {
+              background: #f1f5f9;
+              border-bottom: 0.9pt solid #0f172a;
+              text-align: center;
+              font-size: 6pt;
+              font-weight: 900;
+              color: #0f172a;
+              padding: 0.4mm 0.5mm;
+              line-height: 1.1;
+            }
+            .gb-val {
+              height: 5.5mm;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              font-size: 7.8pt;
+              font-weight: 900;
+              color: #000000;
+            }
             .card-footer {
               border-top: 0.75pt dashed #94a3b8;
               padding-top: 1.8mm;
@@ -527,6 +610,19 @@ export default function BatchA4BarcodeModal({
               font-size: 9.5pt;
               text-align: right;
             }
+            .preset-2x2 .grade-breakdown {
+              margin-top: 1.6mm;
+              border-width: 1.3pt;
+              border-radius: 2mm;
+            }
+            .preset-2x2 .gb-hdr {
+              font-size: 7.2pt;
+              padding: 0.6mm 1mm;
+            }
+            .preset-2x2 .gb-val {
+              height: 7.2mm;
+              font-size: 9.5pt;
+            }
             .preset-2x2 .card-footer {
               font-size: 8.5pt;
               padding-top: 2mm;
@@ -598,6 +694,19 @@ export default function BatchA4BarcodeModal({
             .preset-1x2 .val {
               font-size: 11.5pt;
               text-align: right;
+            }
+            .preset-1x2 .grade-breakdown {
+              margin-top: 2.2mm;
+              border-width: 1.6pt;
+              border-radius: 2.5mm;
+            }
+            .preset-1x2 .gb-hdr {
+              font-size: 9pt;
+              padding: 1mm 1.5mm;
+            }
+            .preset-1x2 .gb-val {
+              height: 10mm;
+              font-size: 13pt;
             }
             .preset-1x2 .card-footer {
               font-size: 10pt;
@@ -703,7 +812,29 @@ export default function BatchA4BarcodeModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {pages.length > 1 && (
+              <label
+                className={`inline-flex items-center gap-2 cursor-pointer select-none border px-3 py-1.5 rounded-xl transition-colors ${
+                  cutAndStack
+                    ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
+                }`}
+                title="Susunan Cut & Stack: setelah tumpukan kertas dibelah sekali lalu ditumpuk, nomor potongan langsung berurutan tanpa disusun ulang"
+              >
+                <input
+                  type="checkbox"
+                  checked={cutAndStack}
+                  onChange={(e) => setCutAndStack(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
+                />
+                <Scissors className={`w-3.5 h-3.5 ${cutAndStack ? "text-emerald-600" : "text-slate-400"}`} />
+                <span className="text-[11px] font-extrabold">
+                  Urut Potong Tumpukan
+                </span>
+              </label>
+            )}
+
             {hasAnyMultiPcs ? (
               <label className="inline-flex items-center gap-2 cursor-pointer select-none bg-sky-50/70 border border-sky-200/70 px-3 py-1.5 rounded-xl">
                 <input
@@ -742,7 +873,7 @@ export default function BatchA4BarcodeModal({
                   Lembar A4 {preset.orientation === "landscape" ? "Lanskap" : "Potret"} #{pageIdx + 1} dari {pages.length}
                 </span>
                 <span className="text-[11px] font-semibold text-slate-400">
-                  {pageItems.length} / {preset.perPage} slot terisi ({preset.sizeHint})
+                  {pageItems.filter(Boolean).length} / {preset.perPage} slot terisi ({preset.sizeHint})
                 </span>
               </div>
 
@@ -759,7 +890,15 @@ export default function BatchA4BarcodeModal({
                       : "grid-cols-1 sm:grid-cols-2"
                   }`}
                 >
-                  {pageItems.map((item) => (
+                  {pageItems.map((item, slotIdx) =>
+                    !item ? (
+                      <div
+                        key={`empty-${pageIdx}-${slotIdx}`}
+                        className="border border-dashed border-slate-200 p-2 sm:p-2.5 flex items-center justify-center min-h-[160px] text-[10px] font-bold text-slate-300 uppercase tracking-wider"
+                      >
+                        Slot Kosong
+                      </div>
+                    ) : (
                     <div
                       key={item.key}
                       className="border border-dashed border-slate-300 p-2 sm:p-2.5 flex"
@@ -795,7 +934,7 @@ export default function BatchA4BarcodeModal({
                                 : "text-[11px]"
                             }`}
                           >
-                            MC {item.mcClean} • POT {item.potongan_ke}
+                            {item.mcClean} • POT {item.potongan_ke}
                           </span>
                         </div>
 
@@ -864,12 +1003,13 @@ export default function BatchA4BarcodeModal({
                           >
                             {[
                               { label: "Desain:", val: item.design_id },
-                              { label: "No Customer:", val: item.no_customer },
+                              { label: "No. Order:", val: item.no_order_barang },
+                              { label: "Customer:", val: item.no_customer },
                               { label: "Mesin / Potongan:", val: item.mcPotText },
                               { label: "PCS / Roll:", val: item.pcsRollText },
-                              { label: "Jumlah:", val: item.jumlahText },
+                              { label: item.isMeter ? "Jumlah Meter:" : "Jumlah Panel:", val: item.jumlahText },
                               { label: "Berat Kain:", val: item.beratKainText },
-                              { label: "Tanggal:", val: item.tanggalText },
+                              { label: "Tgl Potong:", val: item.tanggalPotongText },
                             ].map((row) => (
                               <div
                                 key={row.label}
@@ -893,6 +1033,49 @@ export default function BatchA4BarcodeModal({
                                 </span>
                               </div>
                             ))}
+
+                            {!item.isMeter && (
+                              <div
+                                className={`border border-slate-900 rounded-md overflow-hidden grid grid-cols-3 divide-x divide-slate-900 bg-white ${
+                                  gridPreset === "1x2"
+                                    ? "mt-2 border-2 rounded-lg"
+                                    : gridPreset === "2x2"
+                                    ? "mt-1.5 border-[1.5px]"
+                                    : "mt-1"
+                                }`}
+                              >
+                                {[
+                                  { label: "A", val: item.gradeAText },
+                                  { label: "B", val: item.gradeBText },
+                                  { label: "BS", val: item.gradeBsText },
+                                ].map((g) => (
+                                  <div key={g.label} className="flex flex-col">
+                                    <div
+                                      className={`bg-slate-100 border-b border-slate-900 text-center font-black text-slate-800 leading-none ${
+                                        gridPreset === "1x2"
+                                          ? "text-[10px] py-1"
+                                          : gridPreset === "2x2"
+                                          ? "text-[8.5px] py-0.5"
+                                          : "text-[7.5px] py-0.5"
+                                      }`}
+                                    >
+                                      {g.label}
+                                    </div>
+                                    <div
+                                      className={`flex items-center justify-center font-black text-slate-900 ${
+                                        gridPreset === "1x2"
+                                          ? "h-7 text-sm"
+                                          : gridPreset === "2x2"
+                                          ? "h-5 text-xs"
+                                          : "h-4 text-[10px]"
+                                      }`}
+                                    >
+                                      {g.val || "\u00A0"}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </div>
 

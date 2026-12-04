@@ -2696,6 +2696,18 @@ export default function DowntimeTracker({
         if (p.blok) initialBlks[p.kategori] = p.blok;
       });
 
+      // Jika sedang di tahap BS AKHIR (Potong Kain) dan event belum diklasifikasi,
+      // otomatis pre-select kategori [G] -> "Potong Kain" agar operator tinggal konfirmasi & Simpan
+      const isBsAkhirPanel = String(watch("panelNo") || "").trim().toUpperCase() === "BS AKHIR";
+      if (isBsAkhirPanel && initialCats.length === 0) {
+        initialCats.push("G");
+        initialDets["G"] = ["Potong Kain"];
+        setShowAllCategories(true);
+        if (pcsKeys.length > 0) {
+          setSelectedPcsKeList([...pcsKeys]);
+        }
+      }
+
       setSelectedCategories(initialCats);
       setSelectedDetails(initialDets);
       setInputBloks(initialBlks);

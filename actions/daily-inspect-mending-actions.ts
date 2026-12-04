@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { isBsAwalAkhir } from "@/lib/mending-grade-utils";
 
 export interface DailyInspectMendingRow {
   id: string;
@@ -472,7 +473,8 @@ export async function getDailyInspectMendingReport(params: GetDailyInspectMendin
             id, tgl, tanggal_potong, design_id, potongan_ke, panel_no, nomor_mc,
             meter_awal, meter_akhir,
             production_details (
-              id, pcs_index, meter_kain, jml_hasil_produksi, is_deleted, status_inspeksi, keterangan_cacat
+              id, pcs_index, meter_kain, jml_hasil_produksi, is_deleted,
+              kategori_masalah, status_inspeksi, status_mending, status_final_mending, keterangan_cacat
             )
           `)
           .in("potongan_ke", chunk)
@@ -542,18 +544,47 @@ export async function getDailyInspectMendingReport(params: GetDailyInspectMendin
             }
             if (totalMeter > 0) existingRow.qty_meter = totalMeter;
           } else {
-            // Hitung akumulasi panel Data Potong Kain (menyertakan panel BS / BS AWAL / BS AKHIR sesuai aturan)
+            // Hitung akumulasi panel untuk Laporan Harian Inspect & Mending (TIDAK menyertakan panel BS / BS AWAL / BS AKHIR)
             const pStr = String(h.panel_no || "").toUpperCase().trim();
-            if (pStr === "START" || pStr === "FINISH" || pStr === "BERHENTI" || pStr === "ISTIRAHAT") {
+            if (
+              pStr === "START" ||
+              pStr === "FINISH" ||
+              pStr === "BERHENTI" ||
+              pStr === "ISTIRAHAT" ||
+              pStr.includes("BS") ||
+              isBsAwalAkhir(h)
+            ) {
               return;
             }
 
-            const activeDetails = details.filter((d: any) =>
-              Number(d.pcs_index || 1) === pcsNum &&
-              !d.is_deleted &&
-              d.status_inspeksi !== "Dihapus" &&
-              !(d.keterangan_cacat || "").includes("[DIHAPUS]")
-            );
+            const activeDetails = details.filter((d: any) => {
+              if (Number(d.pcs_index || 1) !== pcsNum) return false;
+              if (d.is_deleted) return false;
+              if (d.status_inspeksi === "Dihapus") return false;
+              if ((d.keterangan_cacat || "").includes("[DIHAPUS]")) return false;
+
+              // Kecualikan panel BS (jml_hasil_produksi = 0 / panel BS, BS AWAL, BS AKHIR, kategori BS, maupun grade BS)
+              if (d.jml_hasil_produksi !== null && d.jml_hasil_produksi !== undefined && Number(d.jml_hasil_produksi) === 0) {
+                return false;
+              }
+              if (isBsAwalAkhir({ ...d, panel_no: h.panel_no })) return false;
+              const kat = String(d.kategori_masalah || "").toUpperCase().trim();
+              const stIns = String(d.status_inspeksi || "").toUpperCase().trim();
+              const stMnd = String(d.status_mending || "").toUpperCase().trim();
+              const stFin = String(d.status_final_mending || "").toUpperCase().trim();
+              const ket = String(d.keterangan_cacat || "").toUpperCase();
+              if (
+                kat === "BS" ||
+                stIns === "BS" ||
+                stMnd === "BS" ||
+                stFin === "BS" ||
+                ket.includes("PANEL GAGAL")
+              ) {
+                return false;
+              }
+
+              return true;
+            });
 
             if (activeDetails.length > 0) {
               const currentCount = panelCountMap.get(key) || 0;

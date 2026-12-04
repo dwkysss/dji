@@ -29,7 +29,11 @@ export interface PlanBarcodeData {
   jumlah?: string | number | null;
   berat_kain?: string | number | null;
   tanggal?: string | null;
+  tanggal_potong?: string | null;
   grade?: string | null;
+  grade_a?: string | number | null;
+  grade_b?: string | number | null;
+  grade_bs?: string | number | null;
   created_at?: string;
 }
 
@@ -73,6 +77,7 @@ export default function ProductionPlanBarcodeModal({
         mcClean.startsWith("T")));
 
   const designText = cleanBarcodeValue(plan.design_id);
+  const noOrderText = cleanBarcodeValue(plan.no_order_barang);
   const noCustomerText = cleanBarcodeValue(plan.no_customer);
   const jumlahRaw = cleanBarcodeValue(plan.jumlah);
   const jumlahText = jumlahRaw
@@ -87,8 +92,11 @@ export default function ProductionPlanBarcodeModal({
         ? beratRaw
         : `${beratRaw} Kg`
       : "";
-  const tanggalText = cleanBarcodeValue(plan.tanggal);
+  const tanggalPotongText = cleanBarcodeValue(plan.tanggal_potong || plan.tanggal);
   const gradeText = cleanBarcodeValue(plan.grade);
+  const gradeAText = cleanBarcodeValue(plan.grade_a);
+  const gradeBText = cleanBarcodeValue(plan.grade_b);
+  const gradeBsText = cleanBarcodeValue(plan.grade_bs);
 
   const hasMultiPcs = Boolean(plan.pcs_count && plan.pcs_count > 1);
   const pcsRollText = hasMultiPcs
@@ -282,6 +290,43 @@ export default function ProductionPlanBarcodeModal({
               letter-spacing: 1px;
               padding: 4px 12px;
             }
+            .grade-breakdown {
+              width: 100%;
+              border: 2px solid #0f172a;
+              border-radius: 10px;
+              overflow: hidden;
+              display: grid;
+              grid-template-columns: repeat(3, 1fr);
+              background: #ffffff;
+            }
+            .gb-col {
+              display: flex;
+              flex-direction: column;
+              border-right: 1.5px solid #0f172a;
+            }
+            .gb-col:last-child {
+              border-right: none;
+            }
+            .gb-hdr {
+              background: #f1f5f9;
+              border-bottom: 1.5px solid #0f172a;
+              text-align: center;
+              font-size: 10px;
+              font-weight: 900;
+              color: #0f172a;
+              padding: 3px 4px;
+              letter-spacing: 0.5px;
+            }
+            .gb-val {
+              min-height: 26px;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              font-size: 14px;
+              font-weight: 900;
+              color: #0f172a;
+              padding: 2px 4px;
+            }
             .footer-note {
               width: 100%;
               border-top: 1px solid #e2e8f0;
@@ -302,7 +347,7 @@ export default function ProductionPlanBarcodeModal({
             </div>
             <div class="qr-wrapper">
               ${qrSvg}
-              <div class="qr-code-id">MC ${mcClean} • POT ${plan.potongan_ke}</div>
+              <div class="qr-code-id">${mcClean} • POT ${plan.potongan_ke}</div>
             </div>
             <div class="info-table">
               <div class="info-row">
@@ -310,19 +355,23 @@ export default function ProductionPlanBarcodeModal({
                 <span class="info-val">${renderPrintVal(designText)}</span>
               </div>
               <div class="info-row">
-                <span class="info-label">No Customer:</span>
+                <span class="info-label">No. Order:</span>
+                <span class="info-val">${renderPrintVal(noOrderText)}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Customer:</span>
                 <span class="info-val">${renderPrintVal(noCustomerText)}</span>
               </div>
               <div class="info-row">
                 <span class="info-label">Mesin / Potongan:</span>
-                <span class="info-val">MC ${mcClean} / Pot ${plan.potongan_ke}</span>
+                <span class="info-val">${mcClean} / Pot ${plan.potongan_ke}</span>
               </div>
               <div class="info-row">
                 <span class="info-label">PCS / Roll:</span>
                 <span class="info-val">${pcsRollText}</span>
               </div>
               <div class="info-row">
-                <span class="info-label">Jumlah:</span>
+                <span class="info-label">${isMeter ? "Jumlah Meter:" : "Jumlah Panel:"}</span>
                 <span class="info-val">${renderPrintVal(jumlahText)}</span>
               </div>
               <div class="info-row">
@@ -330,14 +379,32 @@ export default function ProductionPlanBarcodeModal({
                 <span class="info-val">${renderPrintVal(beratKainText)}</span>
               </div>
               <div class="info-row">
-                <span class="info-label">Tanggal:</span>
-                <span class="info-val">${renderPrintVal(tanggalText)}</span>
+                <span class="info-label">Tgl Potong:</span>
+                <span class="info-val">${renderPrintVal(tanggalPotongText)}</span>
               </div>
             </div>
             <div class="grade-box">
               <div class="grade-label">GRADE</div>
               <div class="grade-val">${renderPrintVal(gradeText)}</div>
             </div>
+            ${
+              !isMeter
+                ? `<div class="grade-breakdown">
+                    <div class="gb-col">
+                      <div class="gb-hdr">GRADE A</div>
+                      <div class="gb-val">${renderPrintVal(gradeAText)}</div>
+                    </div>
+                    <div class="gb-col">
+                      <div class="gb-hdr">GRADE B</div>
+                      <div class="gb-val">${renderPrintVal(gradeBText)}</div>
+                    </div>
+                    <div class="gb-col">
+                      <div class="gb-hdr">BS</div>
+                      <div class="gb-val">${renderPrintVal(gradeBsText)}</div>
+                    </div>
+                  </div>`
+                : ""
+            }
           </div>
         </body>
       </html>
@@ -448,9 +515,10 @@ export default function ProductionPlanBarcodeModal({
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   Kolom yang datanya belum tersedia saat jadwal produksi (seperti{" "}
-                  <strong>No Customer</strong>, <strong>Jumlah</strong>, <strong>Berat Kain</strong>,
-                  atau <strong>Tanggal</strong>) sengaja dikosongkan agar bisa diisi manual dengan
-                  pulpen. Saat QR di-scan, halaman tracking tetap menampilkan data aktual terbaru.
+                  <strong>No. Order</strong>, <strong>Customer</strong>, <strong>Jumlah</strong>,{" "}
+                  <strong>Tgl Potong</strong>, maupun <strong>Grade A / B / BS</strong>) sengaja
+                  dikosongkan agar bisa diisi manual dengan pulpen. Saat QR di-scan, halaman
+                  tracking tetap menampilkan data aktual terbaru.
                 </p>
               </div>
 
@@ -545,11 +613,11 @@ export default function ProductionPlanBarcodeModal({
                     includeMargin={false}
                   />
                   <span className="text-xs font-black tracking-wide text-slate-900 bg-slate-100 px-2.5 py-0.5 rounded-md">
-                    MC {mcClean} • POT {plan.potongan_ke}
+                    {mcClean} • POT {plan.potongan_ke}
                   </span>
                 </div>
 
-                {/* 7 Standardized Label Rows (empty fields left blank for manual write-in) */}
+                {/* Standardized Label Rows (empty fields left blank for manual write-in) */}
                 <div className="w-full border-t-2 border-dashed border-slate-300 pt-2.5 flex flex-col gap-1.5 text-[11px]">
                   <div className="flex justify-between items-center gap-2 min-h-[16px]">
                     <span className="font-bold text-slate-600">Desain:</span>
@@ -558,7 +626,13 @@ export default function ProductionPlanBarcodeModal({
                     </span>
                   </div>
                   <div className="flex justify-between items-center gap-2 min-h-[16px]">
-                    <span className="font-bold text-slate-600">No Customer:</span>
+                    <span className="font-bold text-slate-600">No. Order:</span>
+                    <span className="font-extrabold text-slate-900 text-right truncate max-w-[165px]">
+                      {noOrderText || "\u00A0"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center gap-2 min-h-[16px]">
+                    <span className="font-bold text-slate-600">Customer:</span>
                     <span className="font-extrabold text-slate-900 text-right truncate max-w-[165px]">
                       {noCustomerText || "\u00A0"}
                     </span>
@@ -566,7 +640,7 @@ export default function ProductionPlanBarcodeModal({
                   <div className="flex justify-between items-center gap-2 min-h-[16px]">
                     <span className="font-bold text-slate-600">Mesin / Potongan:</span>
                     <span className="font-extrabold text-slate-900 text-right">
-                      MC {mcClean} / Pot {plan.potongan_ke}
+                      {mcClean} / Pot {plan.potongan_ke}
                     </span>
                   </div>
                   <div className="flex justify-between items-center gap-2 min-h-[16px]">
@@ -576,7 +650,9 @@ export default function ProductionPlanBarcodeModal({
                     </span>
                   </div>
                   <div className="flex justify-between items-center gap-2 min-h-[16px]">
-                    <span className="font-bold text-slate-600">Jumlah:</span>
+                    <span className="font-bold text-slate-600">
+                      {isMeter ? "Jumlah Meter:" : "Jumlah Panel:"}
+                    </span>
                     <span className="font-extrabold text-slate-900 text-right">
                       {jumlahText || "\u00A0"}
                     </span>
@@ -588,9 +664,9 @@ export default function ProductionPlanBarcodeModal({
                     </span>
                   </div>
                   <div className="flex justify-between items-center gap-2 min-h-[16px]">
-                    <span className="font-bold text-slate-600">Tanggal:</span>
+                    <span className="font-bold text-slate-600">Tgl Potong:</span>
                     <span className="font-extrabold text-slate-900 text-right">
-                      {tanggalText || "\u00A0"}
+                      {tanggalPotongText || "\u00A0"}
                     </span>
                   </div>
                 </div>
@@ -604,6 +680,36 @@ export default function ProductionPlanBarcodeModal({
                     {gradeText || "\u00A0"}
                   </div>
                 </div>
+
+                {/* Panel Grade Breakdown Write-In Box (A / B / BS) — Khusus Panel */}
+                {!isMeter && (
+                  <div className="w-full border-2 border-slate-900 rounded-xl overflow-hidden grid grid-cols-3 divide-x-2 divide-slate-900 bg-white">
+                    <div className="flex flex-col">
+                      <div className="bg-slate-100 border-b-2 border-slate-900 text-center text-[9.5px] font-black text-slate-800 py-1 tracking-wide">
+                        GRADE A
+                      </div>
+                      <div className="min-h-[28px] flex items-center justify-center text-sm font-black text-slate-900 px-1">
+                        {gradeAText || "\u00A0"}
+                      </div>
+                    </div>
+                    <div className="flex flex-col">
+                      <div className="bg-slate-100 border-b-2 border-slate-900 text-center text-[9.5px] font-black text-slate-800 py-1 tracking-wide">
+                        GRADE B
+                      </div>
+                      <div className="min-h-[28px] flex items-center justify-center text-sm font-black text-slate-900 px-1">
+                        {gradeBText || "\u00A0"}
+                      </div>
+                    </div>
+                    <div className="flex flex-col">
+                      <div className="bg-slate-100 border-b-2 border-slate-900 text-center text-[9.5px] font-black text-slate-800 py-1 tracking-wide">
+                        BS
+                      </div>
+                      <div className="min-h-[28px] flex items-center justify-center text-sm font-black text-slate-900 px-1">
+                        {gradeBsText || "\u00A0"}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

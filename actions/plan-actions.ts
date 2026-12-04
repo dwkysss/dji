@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { isBsAwalAkhir } from "@/lib/mending-grade-utils";
 import {
   getMaxPanelConfig,
   saveMaxPanelConfig,
@@ -508,44 +509,76 @@ export async function getAllProductionPlans(
       });
     }
 
-    // Fetch live progress status for matching machines in parallel
+    // Fetch live progress status for matching machines & potongan_ke in parallel
+    // (Filter by uniquePotongans + chunked pagination so Supabase's 1000-row default cap never truncates recent potongan!)
     const uniqueMachines = Array.from(
       new Set(rows.map((r) => String(r.nomor_mc || "").trim().toUpperCase()).filter(Boolean))
     );
+    const uniquePotongans = Array.from(
+      new Set(
+        rows
+          .map((r) => Number(r.potongan_ke))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      )
+    );
 
-    const [maxPanelRes, prodRes, qcRes, mendingRes] = await Promise.all([
+    const fetchDistinctKeys = async (
+      table: "production_headers" | "qc_inspection_batches" | "mending_batches"
+    ): Promise<Set<string>> => {
+      const resultSet = new Set<string>();
+      if (uniqueMachines.length === 0 || uniquePotongans.length === 0) {
+        return resultSet;
+      }
+
+      const POT_CHUNK = 80;
+      const PAGE_SIZE = 1000;
+
+      for (let i = 0; i < uniquePotongans.length; i += POT_CHUNK) {
+        const potChunk = uniquePotongans.slice(i, i + POT_CHUNK);
+        let from = 0;
+        while (true) {
+          let q = supabase
+            .from(table)
+            .select("nomor_mc, potongan_ke")
+            .in("nomor_mc", uniqueMachines)
+            .in("potongan_ke", potChunk)
+            .range(from, from + PAGE_SIZE - 1);
+
+          if (table === "production_headers") {
+            q = q
+              .neq("panel_no", "Downtime Mekanik (Direct)")
+              .neq("panel_no", "BERHENTI");
+          }
+
+          const { data: batch, error: batchErr } = await q;
+          if (batchErr || !batch || batch.length === 0) break;
+
+          for (const r of batch) {
+            resultSet.add(
+              `${String(r.nomor_mc || "").trim().toUpperCase()}::${Number(r.potongan_ke)}`
+            );
+          }
+
+          if (batch.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
+      }
+
+      return resultSet;
+    };
+
+    const [maxPanelRes, obTypeRes, prodSet, qcSet, mendingSet] = await Promise.all([
       getAllMaxPanelConfigs(),
-      uniqueMachines.length > 0
-        ? supabase
-          .from("production_headers")
-          .select("nomor_mc, potongan_ke")
-          .in("nomor_mc", uniqueMachines)
-        : Promise.resolve({ data: [] }),
-      uniqueMachines.length > 0
-        ? supabase
-          .from("qc_inspection_batches")
-          .select("nomor_mc, potongan_ke")
-          .in("nomor_mc", uniqueMachines)
-        : Promise.resolve({ data: [] }),
-      uniqueMachines.length > 0
-        ? supabase
-          .from("mending_batches")
-          .select("nomor_mc, potongan_ke")
-          .in("nomor_mc", uniqueMachines)
-        : Promise.resolve({ data: [] }),
+      getAllObTypeConfigs(),
+      fetchDistinctKeys("production_headers"),
+      fetchDistinctKeys("qc_inspection_batches"),
+      fetchDistinctKeys("mending_batches"),
     ]);
 
     const maxPanelMap = maxPanelRes.data || {};
-    const obTypeRes = await getAllObTypeConfigs();
     const obTypeMap = obTypeRes.data || {};
     const toKey = (mc: any, pot: any) =>
       `${String(mc || "").trim().toUpperCase()}::${Number(pot)}`;
-
-    const prodSet = new Set((prodRes.data || []).map((r: any) => toKey(r.nomor_mc, r.potongan_ke)));
-    const qcSet = new Set((qcRes.data || []).map((r: any) => toKey(r.nomor_mc, r.potongan_ke)));
-    const mendingSet = new Set(
-      (mendingRes.data || []).map((r: any) => toKey(r.nomor_mc, r.potongan_ke))
-    );
 
     const enhancedAll = rows.map((p: any) => {
       const mcUpper = String(p.nomor_mc || "").toUpperCase().trim();
@@ -849,4 +882,294 @@ export async function getLatestMachineHeader(nomorMc: string, potonganKe?: numbe
     return { success: false, error: err.message };
   }
 }
+
+export interface PlanSupplementMetrics {
+  tanggal_potong?: string;
+  jumlah?: string;
+  berat_kain?: string;
+  grade?: string;
+  grade_a?: string;
+  grade_b?: string;
+  grade_bs?: string;
+}
+
+function formatYmdToDmy(ymd?: string | null): string {
+  if (!ymd) return "";
+  const clean = String(ymd).trim().slice(0, 10);
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return clean;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function computePanelOverallGrade(totalPanel: number, bsCount: number): string {
+  if (totalPanel <= 0) return "";
+  let bucket = 50;
+  if (totalPanel > 125) bucket = 150;
+  else if (totalPanel > 120) bucket = 125;
+  else if (totalPanel > 100) bucket = 120;
+  else if (totalPanel > 75) bucket = 100;
+  else if (totalPanel > 65) bucket = 75;
+  else if (totalPanel > 50) bucket = 65;
+
+  let limitA = 5, limitB = 8, limitC = 10;
+  if (bucket === 65) { limitA = 7; limitB = 10; limitC = 13; }
+  else if (bucket === 75) { limitA = 8; limitB = 12; limitC = 15; }
+  else if (bucket === 100) { limitA = 10; limitB = 15; limitC = 19; }
+  else if (bucket === 120) { limitA = 12; limitB = 18; limitC = 23; }
+  else if (bucket === 125) { limitA = 13; limitB = 19; limitC = 25; }
+  else if (bucket === 150) { limitA = 15; limitB = 23; limitC = 29; }
+
+  if (bsCount <= limitA) return "A";
+  if (bsCount <= limitB) return "B";
+  if (bsCount <= limitC) return "C";
+  return "D";
+}
+
+/**
+ * Mengambil data pelengkap aktual (tanggal potong, jumlah panel/meter, berat kain, grade A/B/BS)
+ * untuk daftar jadwal potongan yang akan dicetak di Lembar Data Pelengkap PDF.
+ * Potongan yang belum memiliki data di database akan tetap dibiarkan kosong.
+ */
+export async function getPlansSupplementData(
+  items: Array<{ nomor_mc: string; potongan_ke: number; is_meter?: boolean }>
+): Promise<{ success: boolean; data: Record<string, PlanSupplementMetrics>; error?: string }> {
+  try {
+    if (!items || items.length === 0) {
+      return { success: true, data: {} };
+    }
+
+    const supabase = await createClient();
+    const uniqueMachines = Array.from(
+      new Set(items.map((i) => String(i.nomor_mc || "").trim().toUpperCase()).filter(Boolean))
+    );
+    const uniquePotongans = Array.from(
+      new Set(items.map((i) => Number(i.potongan_ke)).filter((n) => !isNaN(n) && n > 0))
+    );
+
+    if (uniqueMachines.length === 0 || uniquePotongans.length === 0) {
+      return { success: true, data: {} };
+    }
+
+    const [headersRes, qcRes, mendingRes, finalRes] = await Promise.all([
+      supabase
+        .from("production_headers")
+        .select(
+          `
+          nomor_mc,
+          potongan_ke,
+          tanggal_potong,
+          panel_no,
+          total_produksi_meter,
+          production_details (
+            id,
+            jml_hasil_produksi,
+            kategori_masalah,
+            is_deleted,
+            status_inspeksi,
+            status_mending,
+            status_final_mending,
+            keterangan_cacat,
+            detail_masalah
+          )
+        `
+        )
+        .in("nomor_mc", uniqueMachines)
+        .in("potongan_ke", uniquePotongans)
+        .limit(20000),
+      supabase
+        .from("qc_inspection_batches")
+        .select("nomor_mc, potongan_ke, berat_kain")
+        .in("nomor_mc", uniqueMachines)
+        .in("potongan_ke", uniquePotongans)
+        .limit(5000),
+      supabase
+        .from("mending_batches")
+        .select("nomor_mc, potongan_ke, total_panel, mending_grade_a, mending_grade_b, mending_grade_bs")
+        .in("nomor_mc", uniqueMachines)
+        .in("potongan_ke", uniquePotongans)
+        .limit(5000),
+      supabase
+        .from("final_inspection_batches")
+        .select("nomor_mc, potongan_ke, berat_kain, total_panel, final_grade_a, final_grade_b, final_grade_bs")
+        .in("nomor_mc", uniqueMachines)
+        .in("potongan_ke", uniquePotongans)
+        .limit(5000),
+    ]);
+
+    const toKey = (mc: any, pot: any) =>
+      `${String(mc || "").trim().toUpperCase()}::${Number(pot)}`;
+
+    const isMeterMap = new Map<string, boolean>();
+    for (const item of items) {
+      isMeterMap.set(toKey(item.nomor_mc, item.potongan_ke), Boolean(item.is_meter));
+    }
+
+    // 1. Agregasi tanggal_potong & jumlah panel/meter dari production_headers
+    const prodAgg = new Map<string, { tglPotong: string; panelCount: number; meterTotal: number }>();
+    for (const h of headersRes.data || []) {
+      const key = toKey(h.nomor_mc, h.potongan_ke);
+      const prev = prodAgg.get(key) || { tglPotong: "", panelCount: 0, meterTotal: 0 };
+
+      if (h.tanggal_potong) {
+        const tglStr = String(h.tanggal_potong).trim().slice(0, 10);
+        if (tglStr && tglStr > prev.tglPotong) {
+          prev.tglPotong = tglStr;
+        }
+      }
+
+      const pNo = String(h.panel_no || "").toUpperCase().trim();
+      const isDummyOrNonProd =
+        pNo.includes("DOWNTIME") ||
+        pNo.includes("MEKANIK") ||
+        pNo === "BERHENTI" ||
+        pNo === "START" ||
+        pNo === "FINISH" ||
+        pNo === "ISTIRAHAT";
+
+      if (!isDummyOrNonProd) {
+        const meterVal = Number(h.total_produksi_meter || 0);
+        if (meterVal > 0) {
+          prev.meterTotal += meterVal;
+        }
+
+        const isBsHeader = pNo.includes("BS") || isBsAwalAkhir(h);
+        if (!isBsHeader) {
+          const details = Array.isArray(h.production_details) ? h.production_details : [];
+          const validDetails = details.filter((d: any) => {
+            if (!d || d.is_deleted) return false;
+            if (
+              d.status_inspeksi === "Dihapus" ||
+              d.status_mending === "Dihapus" ||
+              d.status_final_mending === "Dihapus" ||
+              String(d.keterangan_cacat || "").includes("[DIHAPUS]") ||
+              String(d.detail_masalah || "").includes("PANEL DIHAPUS")
+            ) {
+              return false;
+            }
+            // Kecualikan panel BS (jml_hasil_produksi = 0, BS AWAL/AKHIR, kategori/status BS, Panel Gagal)
+            if (
+              d.jml_hasil_produksi !== null &&
+              d.jml_hasil_produksi !== undefined &&
+              Number(d.jml_hasil_produksi) === 0
+            ) {
+              return false;
+            }
+            if (isBsAwalAkhir({ ...d, panel_no: h.panel_no })) return false;
+            const kat = String(d.kategori_masalah || "").toUpperCase().trim();
+            const stIns = String(d.status_inspeksi || "").toUpperCase().trim();
+            const stMnd = String(d.status_mending || "").toUpperCase().trim();
+            const stFin = String(d.status_final_mending || "").toUpperCase().trim();
+            const ket = String(d.keterangan_cacat || "").toUpperCase();
+            if (
+              kat === "BS" ||
+              stIns === "BS" ||
+              stMnd === "BS" ||
+              stFin === "BS" ||
+              ket.includes("PANEL GAGAL")
+            ) {
+              return false;
+            }
+            return true;
+          });
+          prev.panelCount += validDetails.length;
+        }
+      }
+
+      prodAgg.set(key, prev);
+    }
+
+    // 2. Agregasi berat kain dari QC
+    const qcBeratMap = new Map<string, number>();
+    for (const q of qcRes.data || []) {
+      const key = toKey(q.nomor_mc, q.potongan_ke);
+      const berat = Number(q.berat_kain || 0);
+      if (berat > 0) {
+        qcBeratMap.set(key, (qcBeratMap.get(key) || 0) + berat);
+      }
+    }
+
+    // 3. Agregasi grade dari Mending
+    const mendingAgg = new Map<string, { total: number; a: number; b: number; bs: number }>();
+    for (const m of mendingRes.data || []) {
+      const key = toKey(m.nomor_mc, m.potongan_ke);
+      const prev = mendingAgg.get(key) || { total: 0, a: 0, b: 0, bs: 0 };
+      prev.total += Number(m.total_panel || 0);
+      prev.a += Number(m.mending_grade_a || 0);
+      prev.b += Number(m.mending_grade_b || 0);
+      prev.bs += Number(m.mending_grade_bs || 0);
+      mendingAgg.set(key, prev);
+    }
+
+    // 4. Agregasi grade & berat dari Final Inspection (prioritas tertinggi)
+    const finalAgg = new Map<string, { berat: number; total: number; a: number; b: number; bs: number }>();
+    for (const f of finalRes.data || []) {
+      const key = toKey(f.nomor_mc, f.potongan_ke);
+      const prev = finalAgg.get(key) || { berat: 0, total: 0, a: 0, b: 0, bs: 0 };
+      prev.berat += Number(f.berat_kain || 0);
+      prev.total += Number(f.total_panel || 0);
+      prev.a += Number(f.final_grade_a || 0);
+      prev.b += Number(f.final_grade_b || 0);
+      prev.bs += Number(f.final_grade_bs || 0);
+      finalAgg.set(key, prev);
+    }
+
+    const result: Record<string, PlanSupplementMetrics> = {};
+
+    for (const item of items) {
+      const key = toKey(item.nomor_mc, item.potongan_ke);
+      const isMeter = Boolean(isMeterMap.get(key));
+      const prod = prodAgg.get(key);
+      const fin = finalAgg.get(key);
+      const mnd = mendingAgg.get(key);
+      const qcBerat = qcBeratMap.get(key) || 0;
+
+      const metrics: PlanSupplementMetrics = {};
+
+      if (prod?.tglPotong) {
+        metrics.tanggal_potong = formatYmdToDmy(prod.tglPotong);
+      }
+
+      if (isMeter) {
+        if (prod && prod.meterTotal > 0) {
+          const rounded = Math.round(prod.meterTotal * 100) / 100;
+          metrics.jumlah = String(rounded);
+        }
+      } else {
+        const nonBsFromMendingOrFinal = fin
+          ? fin.a + fin.b
+          : mnd
+          ? mnd.a + mnd.b
+          : 0;
+        const panelTotal = prod?.panelCount || nonBsFromMendingOrFinal || 0;
+        if (panelTotal > 0) {
+          metrics.jumlah = String(panelTotal);
+        }
+      }
+
+      const beratVal = (fin?.berat || 0) > 0 ? fin!.berat : qcBerat;
+      if (beratVal > 0) {
+        metrics.berat_kain = String(Math.round(beratVal * 100) / 100);
+      }
+
+      const gradeSrc = fin || mnd;
+      if (gradeSrc && !isMeter) {
+        const totalForGrade = gradeSrc.total || prod?.panelCount || gradeSrc.a + gradeSrc.b + gradeSrc.bs;
+        if (totalForGrade > 0) {
+          metrics.grade_a = String(gradeSrc.a);
+          metrics.grade_b = String(gradeSrc.b);
+          metrics.grade_bs = String(gradeSrc.bs);
+          metrics.grade = computePanelOverallGrade(totalForGrade, gradeSrc.bs);
+        }
+      }
+
+      result[key] = metrics;
+    }
+
+    return { success: true, data: result };
+  } catch (err: any) {
+    console.error("Error in getPlansSupplementData:", err);
+    return { success: false, data: {}, error: err.message };
+  }
+}
+
 

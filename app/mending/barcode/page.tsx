@@ -651,7 +651,13 @@ function BarcodeContent() {
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span>No Customer:</span>
+                        <span>No. Order:</span>
+                        <span className="font-bold text-slate-900 text-right">
+                          {selectedBatch.no_order_barang && selectedBatch.no_order_barang !== "-" ? selectedBatch.no_order_barang : "\u00A0"}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Customer:</span>
                         <span className="font-bold text-slate-900 text-right">
                           {selectedBatch.no_customer && selectedBatch.no_customer !== "-" ? selectedBatch.no_customer : "\u00A0"}
                         </span>
@@ -659,7 +665,7 @@ function BarcodeContent() {
                       <div className="flex justify-between">
                         <span>Mesin / Potongan:</span>
                         <span className="font-black text-slate-900">
-                          MC {selectedBatch.nomor_mc} / Pot {selectedBatch.potongan_ke}
+                          {selectedBatch.nomor_mc} / Pot {selectedBatch.potongan_ke}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -669,7 +675,7 @@ function BarcodeContent() {
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span>Jumlah:</span>
+                        <span>{selectedBatch.is_meteran ? "Jumlah Meter:" : "Jumlah Panel:"}</span>
                         <span className="font-bold text-slate-900">
                           {selectedBatch.jumlah_panel > 0
                             ? selectedBatch.is_meteran
@@ -685,12 +691,50 @@ function BarcodeContent() {
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span>Tanggal:</span>
+                        <span>Tgl Potong:</span>
                         <span className="font-bold text-slate-900">
-                          {selectedBatch.tgl && selectedBatch.tgl !== "-" ? selectedBatch.tgl : "\u00A0"}
+                          {(selectedBatch.tanggal_potong || selectedBatch.tgl) && (selectedBatch.tanggal_potong || selectedBatch.tgl) !== "-"
+                            ? (selectedBatch.tanggal_potong || selectedBatch.tgl)
+                            : "\u00A0"}
                         </span>
                       </div>
                     </div>
+
+                    {/* Rincian Grade A / B / BS — Khusus Panel */}
+                    {!selectedBatch.is_meteran && (
+                      <div className="w-full border-2 border-slate-900 rounded-xl overflow-hidden grid grid-cols-3 divide-x-2 divide-slate-900 bg-white">
+                        <div className="flex flex-col">
+                          <div className="bg-slate-100 border-b-2 border-slate-900 text-center text-[10px] font-black text-slate-800 py-1 tracking-wide">
+                            GRADE A
+                          </div>
+                          <div className="min-h-[30px] flex items-center justify-center text-sm font-black text-slate-900 px-1">
+                            {selectedBatch.grade_a !== null && selectedBatch.grade_a !== undefined
+                              ? selectedBatch.grade_a
+                              : "\u00A0"}
+                          </div>
+                        </div>
+                        <div className="flex flex-col">
+                          <div className="bg-slate-100 border-b-2 border-slate-900 text-center text-[10px] font-black text-slate-800 py-1 tracking-wide">
+                            GRADE B
+                          </div>
+                          <div className="min-h-[30px] flex items-center justify-center text-sm font-black text-slate-900 px-1">
+                            {selectedBatch.grade_b !== null && selectedBatch.grade_b !== undefined
+                              ? selectedBatch.grade_b
+                              : "\u00A0"}
+                          </div>
+                        </div>
+                        <div className="flex flex-col">
+                          <div className="bg-slate-100 border-b-2 border-slate-900 text-center text-[10px] font-black text-slate-800 py-1 tracking-wide">
+                            BS
+                          </div>
+                          <div className="min-h-[30px] flex items-center justify-center text-sm font-black text-slate-900 px-1">
+                            {selectedBatch.grade_bs !== null && selectedBatch.grade_bs !== undefined
+                              ? selectedBatch.grade_bs
+                              : "\u00A0"}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

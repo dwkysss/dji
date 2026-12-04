@@ -446,6 +446,7 @@ export default function EmployeeForm({
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [maxPanelLimit, setMaxPanelLimit] = useState<number | null>(null);
+  const [prevPanelBeforeBsAkhir, setPrevPanelBeforeBsAkhir] = useState<string>("1");
   const [successData, setSuccessData] = useState<
     (ProductionFormInput & { id?: string }) | null
   >(null);
@@ -1339,21 +1340,44 @@ export default function EmployeeForm({
       }
     }
 
+    const isBsAkhirSubmit = !isEdit && String(currentPanelNo || "").trim().toUpperCase() === "BS AKHIR";
     const currentPanelNum = parseInt((currentPanelNo || "").replace(/\D/g, ""), 10) || 0;
-    const isTargetReached = !isEdit && !!maxPanelLimit && currentPanelNum >= maxPanelLimit;
-    const isCutSubmit = !isEdit && (!!data.tanggalPotong || isTargetReached);
-    const submitData: ProductionFormInput = data;
+    const isTargetReached = !isEdit && !isBsAkhirSubmit && !!maxPanelLimit && currentPanelNum >= maxPanelLimit;
+    const isCutSubmit = !isEdit && (isBsAkhirSubmit || !!data.tanggalPotong);
 
-    // Jika target potongan tercapai, otomatis set potongan berikutnya untuk panel berikutnya
+    // Jika sedang di tahap BS AKHIR (Potong Kain), otomatis set tanggalPotong hari ini (WIB)
+    const todayWibStr = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+    const submitData: ProductionFormInput = isBsAkhirSubmit
+      ? {
+          ...data,
+          panelNo: "BS AKHIR",
+          tanggalPotong: data.tanggalPotong || todayWibStr,
+        }
+      : data;
+
+    // Skema 2:
+    // - Jika Panel terakhir (target tercapai) disimpan TANPA centang Potong Kain manual:
+    //   nomor potongan TETAP sama, layar lanjut ke tahap "BS AKHIR" (khusus catat DT Potong Kain).
+    // - Jika "BS AKHIR" disimpan (atau operator centang Potong Kain manual lebih awal):
+    //   baru otomatis naik ke Potongan berikutnya (Panel 1).
     let nextPotonganKeForSave = data.potonganKe;
-    let nextPanelNoForSave = isCutSubmit ? "1" : nextPanelNo;
+    let nextPanelNoForSave = nextPanelNo;
 
-    if (isTargetReached && !isEdit) {
+    if (isCutSubmit && !isEdit) {
       const curPotNum = parseInt(data.potonganKe || "0", 10);
       if (!isNaN(curPotNum) && curPotNum > 0) {
         nextPotonganKeForSave = String(curPotNum + 1);
-        nextPanelNoForSave = "1";
       }
+      nextPanelNoForSave = "1";
+    } else if (isTargetReached && !isEdit) {
+      nextPotonganKeForSave = data.potonganKe;
+      nextPanelNoForSave = "BS AKHIR";
     }
 
     // Jika mesinMasihStop atau ada panel gagal/BS, tahan nomor panel (tidak maju)
@@ -1547,8 +1571,8 @@ export default function EmployeeForm({
     }
 
     const wasTargetReached = !!(successData as any)?.wasTargetReached;
+    const wasCutSubmit = !!(successData as any)?.isCutSubmit || !!successData?.tanggalPotong;
     const nextPotonganTarget = (successData as any)?.nextPotonganTarget;
-    const wasLastPanel = !!successData?.tanggalPotong || wasTargetReached;
 
     setSuccessData(null);
     const savedHeader = localStorage.getItem("dji_form_header");
@@ -1566,9 +1590,13 @@ export default function EmployeeForm({
     }));
 
     const currentPotongan = parseInt(watchPotonganKe || "0");
-    const nextPotongan = wasTargetReached && nextPotonganTarget
-      ? nextPotonganTarget
-      : (wasLastPanel && !isNaN(currentPotongan) ? String(currentPotongan + 1) : watchPotonganKe);
+    const nextPotongan = wasCutSubmit
+      ? (nextPotonganTarget || (!isNaN(currentPotongan) && currentPotongan > 0 ? String(currentPotongan + 1) : watchPotonganKe))
+      : watchPotonganKe;
+
+    if (wasTargetReached && !wasCutSubmit) {
+      nextPanelNo = "BS AKHIR";
+    }
 
     // Jika mesinMasihStop, gunakan panelNo yang sama (dari localStorage yang sudah disimpan dengan nextPanelNo = currentPanelNo)
     // nextPanelNo dari localStorage sudah memegang nomor panel yang sama
@@ -1606,9 +1634,9 @@ export default function EmployeeForm({
     const submittedJenis = successData?.jenisLaporan;
     const wasAkhirShift = submittedJenis === "Akhir Shift";
 
-    if (wasLastPanel || wasAkhirShift) {
+    if (wasCutSubmit || wasAkhirShift) {
       setIsHeaderModalOpen(true);
-      if (wasLastPanel) setHighlightPotonganKe(true);
+      if (wasCutSubmit) setHighlightPotonganKe(true);
       if (wasAkhirShift) setHighlightOperator(true);
     }
   };
@@ -1927,8 +1955,12 @@ export default function EmployeeForm({
                   <div className="flex items-center justify-center p-4">
                     <span
                       className={cn(
-                        "text-5xl sm:text-6xl font-black leading-none transition-colors",
-                        isDark ? "text-slate-100" : "text-slate-800"
+                        "font-black leading-none transition-colors text-center",
+                        String(watchPanelNo || "").trim().toUpperCase() === "BS AKHIR"
+                          ? "text-2xl sm:text-3xl text-amber-600"
+                          : "text-5xl sm:text-6xl",
+                        String(watchPanelNo || "").trim().toUpperCase() !== "BS AKHIR" &&
+                          (isDark ? "text-slate-100" : "text-slate-800")
                       )}
                     >
                       {String(watchPanelNo || "-")}
@@ -1936,7 +1968,19 @@ export default function EmployeeForm({
                   </div>
                 </div>
 
-                {maxPanelLimit && (
+                {String(watchPanelNo || "").trim().toUpperCase() === "BS AKHIR" ? (
+                  <div
+                    className={cn(
+                      "px-4 py-2 border-t flex items-center justify-between text-xs font-black transition-colors",
+                      isDark
+                        ? "bg-amber-950/70 text-amber-300 border-amber-800"
+                        : "bg-amber-50 text-amber-900 border-amber-300"
+                    )}
+                  >
+                    <span>Tahap Potong Kain (Pot {watchPotonganKe})</span>
+                    <span>Catat DT potong kain lalu simpan</span>
+                  </div>
+                ) : maxPanelLimit ? (
                   <div
                     className={cn(
                       "px-4 py-2 border-t flex items-center justify-between text-xs font-bold transition-colors",
@@ -1952,11 +1996,11 @@ export default function EmployeeForm({
                     <span>Target: {maxPanelLimit} Panel</span>
                     <span>
                       {(parseInt((watchPanelNo || "0").replace(/\D/g, ""), 10) || 0) >= maxPanelLimit
-                        ? "🏁 Target Tercapai (Otomatis ganti potongan)"
+                        ? "Panel Terakhir (Lanjut BS AKHIR)"
                         : `Sisa ${maxPanelLimit - (parseInt((watchPanelNo || "0").replace(/\D/g, ""), 10) || 0)} Panel`}
                     </span>
                   </div>
-                )}
+                ) : null}
 
                 {errors.panelNo && (
                   <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 text-red-500 text-[10px] font-bold whitespace-nowrap">
@@ -2127,65 +2171,93 @@ export default function EmployeeForm({
                 className="p-5 sm:p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50/30 custom-scrollbar"
                 onClick={() => setActiveInfo(null)}
               >
-                {/* Potong Kain Toggle */}
-                <div className="flex flex-col gap-2 relative" data-tour="cut-panel">
-                  <label className={`relative flex flex-col items-center justify-center p-4 h-32 rounded-2xl border-2 cursor-pointer transition-all duration-300 text-center ${isLastPanel
-                    ? "bg-gradient-to-br from-[#0070bc] to-[#004777] border-transparent shadow-lg shadow-sky-500/30 text-white"
-                    : "bg-white border-slate-200 hover:border-sky-300 text-slate-600 hover:bg-sky-50"
-                    }`}>
-                    <input
-                      type="checkbox"
-                      checked={isLastPanel}
-                      onChange={(e) => {
-                        setIsLastPanel(e.target.checked);
-                        if (e.target.checked) {
-                          setValue("tanggalPotong", new Date().toISOString().split("T")[0]);
-                        } else {
-                          setValue("tanggalPotong", "");
-                        }
-                      }}
-                      className="hidden"
-                    />
-                    <Scissors className={`w-8 h-8 mb-2 transition-transform duration-300 ${isLastPanel ? "-rotate-12 scale-110" : "text-slate-400"}`} style={{ transform: isLastPanel ? "scaleX(-1) rotate(12deg)" : "scaleX(-1)" }} />
-                    <span className="font-black uppercase text-xs tracking-wide">Potong Kain</span>
+                {/* Potong Kain (Opsi 1: Langsung masuk/keluar tahap BS AKHIR untuk catat DT potong kain) */}
+                {(() => {
+                  const isInBsAkhir = !isEdit && String(watchPanelNo || "").trim().toUpperCase() === "BS AKHIR";
+                  const isActiveCut = isEdit ? isLastPanel : isInBsAkhir;
+                  return (
+                    <div className="flex flex-col gap-2 relative" data-tour="cut-panel">
+                      <label className={`relative flex flex-col items-center justify-center p-4 h-32 rounded-2xl border-2 cursor-pointer transition-all duration-300 text-center ${isActiveCut
+                        ? "bg-gradient-to-br from-[#0070bc] to-[#004777] border-transparent shadow-lg shadow-sky-500/30 text-white"
+                        : "bg-white border-slate-200 hover:border-sky-300 text-slate-600 hover:bg-sky-50"
+                        }`}>
+                        <input
+                          type="checkbox"
+                          checked={isActiveCut}
+                          onChange={(e) => {
+                            if (isEdit) {
+                              setIsLastPanel(e.target.checked);
+                              if (e.target.checked) {
+                                setValue("tanggalPotong", new Date().toISOString().split("T")[0]);
+                              } else {
+                                setValue("tanggalPotong", "");
+                              }
+                            } else if (e.target.checked) {
+                              setPrevPanelBeforeBsAkhir(String(watchPanelNo || "1"));
+                              setValue("panelNo", "BS AKHIR", { shouldDirty: true, shouldValidate: true });
+                              setValue("isPanelGagal", false);
+                              setIsLastPanel(false);
+                              setShowAdvancedActions(false);
+                            } else {
+                              setValue("panelNo", prevPanelBeforeBsAkhir || "1", { shouldDirty: true, shouldValidate: true });
+                              setValue("tanggalPotong", "");
+                              setIsLastPanel(false);
+                              setShowAdvancedActions(false);
+                            }
+                          }}
+                          className="hidden"
+                        />
+                        <Scissors className={`w-8 h-8 mb-2 transition-transform duration-300 ${isActiveCut ? "-rotate-12 scale-110" : "text-slate-400"}`} style={{ transform: isActiveCut ? "scaleX(-1) rotate(12deg)" : "scaleX(-1)" }} />
+                        <span className="font-black uppercase text-xs tracking-wide">
+                          {isInBsAkhir ? "Batal BS AKHIR" : "Potong Kain"}
+                        </span>
+                        <span className={`text-[10px] font-semibold mt-0.5 ${isActiveCut ? "text-sky-100" : "text-slate-400"}`}>
+                          {isInBsAkhir
+                            ? `Kembali ke Panel ${prevPanelBeforeBsAkhir || "1"}`
+                            : "Masuk BS AKHIR & catat DT"}
+                        </span>
 
-                    {isLastPanel && (
-                      <div className="absolute top-2 right-2 bg-white/20 rounded-full p-1">
-                        <CheckCircle2 className="w-4 h-4 text-white" />
-                      </div>
-                    )}
-                  </label>
+                        {isActiveCut && (
+                          <div className="absolute top-2 right-2 bg-white/20 rounded-full p-1">
+                            <CheckCircle2 className="w-4 h-4 text-white" />
+                          </div>
+                        )}
+                      </label>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setActiveInfo(activeInfo === "potong" ? null : "potong");
-                    }}
-                    className={`absolute top-2 left-2 p-1.5 rounded-lg transition-colors z-20 ${activeInfo === "potong"
-                      ? "bg-slate-800 text-white"
-                      : isLastPanel ? "bg-white/20 text-white hover:bg-white/30" : "bg-slate-100 text-slate-400 hover:bg-slate-200"
-                      }`}
-                  >
-                    <Info className="w-4 h-4" />
-                  </button>
-                  {activeInfo === "potong" && (
-                    <div className="absolute top-12 left-0 w-full p-3 bg-slate-800 text-white text-[11px] leading-relaxed rounded-xl z-50 shadow-xl animate-fadeIn">
-                      Tandai khusus untuk potongan terakhir dalam roll kain.
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setActiveInfo(activeInfo === "potong" ? null : "potong");
+                        }}
+                        className={`absolute top-2 left-2 p-1.5 rounded-lg transition-colors z-20 ${activeInfo === "potong"
+                          ? "bg-slate-800 text-white"
+                          : isActiveCut ? "bg-white/20 text-white hover:bg-white/30" : "bg-slate-100 text-slate-400 hover:bg-slate-200"
+                          }`}
+                      >
+                        <Info className="w-4 h-4" />
+                      </button>
+                      {activeInfo === "potong" && (
+                        <div className="absolute top-12 left-0 w-full p-3 bg-slate-800 text-white text-[11px] leading-relaxed rounded-xl z-50 shadow-xl animate-fadeIn">
+                          {isEdit
+                            ? "Tandai khusus untuk potongan terakhir dalam roll kain."
+                            : "Masuk ke tahap BS AKHIR setelah panel terakhir disimpan agar DT potong kain tercatat terpisah di baris BS AKHIR."}
+                        </div>
+                      )}
+
+                      {isEdit && isLastPanel && (
+                        <div className="animate-fadeIn">
+                          <input
+                            type="date"
+                            {...register("tanggalPotong")}
+                            className="h-10 px-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-xs font-bold focus:border-sky-400 focus:ring-1 focus:ring-sky-400 outline-none shadow-sm w-full text-center"
+                          />
+                        </div>
+                      )}
                     </div>
-                  )}
-
-                  {isLastPanel && (
-                    <div className="animate-fadeIn">
-                      <input
-                        type="date"
-                        {...register("tanggalPotong")}
-                        className="h-10 px-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-xs font-bold focus:border-sky-400 focus:ring-1 focus:ring-sky-400 outline-none shadow-sm w-full text-center"
-                      />
-                    </div>
-                  )}
-                </div>
+                  );
+                })()}
 
                 {/* Pilih PCS yang BS */}
                 {fields.length > 0 && (
@@ -2445,7 +2517,11 @@ export default function EmployeeForm({
             ) : (
               <>
                 <Save className="w-5 h-5" />{" "}
-                {isEdit ? "Simpan Perubahan" : "Kirim Laporan Panel"}
+                {isEdit
+                  ? "Simpan Perubahan"
+                  : String(watchPanelNo || "").trim().toUpperCase() === "BS AKHIR"
+                    ? `Selesai Potong Kain & Lanjut Potongan ${(parseInt(watchPotonganKe || "0", 10) || 0) + 1}`
+                    : "Kirim Laporan Panel"}
               </>
             )}
           </button>
@@ -2533,13 +2609,25 @@ export default function EmployeeForm({
                   : `Data laporan untuk Panel #${successData?.panelNo} (Potongan ${successData?.potonganKe}) telah terekam.`}
             </p>
 
-            {(successData as any)?.wasTargetReached && (
+            {(successData as any)?.wasTargetReached && !(successData as any)?.isCutSubmit && (
+              <div className="w-full mb-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-left shadow-xs flex items-start gap-2.5">
+                <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <h5 className="text-xs font-black text-amber-900 uppercase">Panel Terakhir Selesai!</h5>
+                  <p className="text-[11px] font-medium text-amber-800 leading-snug mt-0.5">
+                    Target <strong>{(successData as any).maxPanelLimit} panel</strong> untuk Potongan <strong>{successData?.potonganKe}</strong> terpenuhi. Layar lanjut ke tahap <strong>BS AKHIR (Potong Kain)</strong> untuk mencatat downtime potong kain sebelum pindah ke potongan berikutnya.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {(successData as any)?.isCutSubmit && (
               <div className="w-full mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-left shadow-xs flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
-                  <h5 className="text-xs font-black text-emerald-900 uppercase">Target Potongan Tercapai!</h5>
+                  <h5 className="text-xs font-black text-emerald-900 uppercase">Potong Kain Selesai!</h5>
                   <p className="text-[11px] font-medium text-emerald-700 leading-snug mt-0.5">
-                    Target <strong>{(successData as any).maxPanelLimit} panel</strong> untuk Potongan <strong>{successData?.potonganKe}</strong> terpenuhi. Formulir otomatis beralih ke <strong>Potongan {(successData as any).nextPotonganTarget} (Panel 1)</strong>.
+                    Potongan <strong>{successData?.potonganKe}</strong> ditutup dengan BS AKHIR. Formulir otomatis beralih ke <strong>Potongan {(successData as any).nextPotonganTarget} (Panel 1)</strong>.
                   </p>
                 </div>
               </div>

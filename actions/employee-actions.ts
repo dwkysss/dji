@@ -537,7 +537,11 @@ export async function createProductionReport(
               : null;
 
           const isBsFromPcs = validated.pcsData && validated.pcsData.some((p: any) => p.isBs === true || parseInt(p.jmlHasilProduksi) === 0 || p.jmlHasilProduksi === "0");
-          const isBsFromFlag = Boolean(validated.isPanelGagal || String(validated.panelNo || "").toUpperCase().includes("(BS)"));
+          const isBsFromFlag = Boolean(
+            validated.isPanelGagal ||
+              String(validated.panelNo || "").toUpperCase().includes("(BS)") ||
+              String(validated.panelNo || "").trim().toUpperCase() === "BS AKHIR"
+          );
           const isCurrentBs = isBsFromPcs || isBsFromFlag;
 
           // Panel BS tidak pernah memblokir dan tidak pernah diblokir sebagai duplikat panel normal
@@ -734,10 +738,22 @@ export async function createProductionReport(
           );
         }
 
-        // B. Insert ke Tabel Detail
+        // B. Insert ke Tabel Detail (jika panelNo === "BS AKHIR" langsung, tandai sebagai Sisa Akhir Potongan / BS)
+        const isDirectBsAkhir = String(validated.panelNo || "").trim().toUpperCase() === "BS AKHIR";
+        const finalDetailData = isDirectBsAkhir
+          ? (detailData as any[]).map((d) => ({
+              ...d,
+              jml_hasil_produksi: 0,
+              kategori_masalah: d.kategori_masalah || "BS",
+              detail_masalah: d.detail_masalah || "Sisa Akhir Potongan",
+              keterangan_cacat: d.keterangan_cacat || "Sisa Akhir Potongan",
+              status_inspeksi: "BS",
+            }))
+          : detailData;
+
         const { error: detailError } = await supabase
           .from("production_details")
-          .insert(detailData as any);
+          .insert(finalDetailData as any);
 
         if (detailError)
           throw new Error(`Gagal menyimpan detail PCS: ${detailError.message}`);
@@ -778,6 +794,8 @@ export async function createProductionReport(
               ...headerData,
               id: bsAkhirHeaderId,
               panel_no: "BS AKHIR",
+              total_downtime_detik: 0,
+              downtime_events: null,
               idempotency_key: null,
               tanggal_potong: validated.tanggalPotong,
             };

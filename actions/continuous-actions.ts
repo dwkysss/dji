@@ -518,6 +518,15 @@ async function applyT2ACutDateUpdate(
     throw new Error("Gagal menyimpan tanggal potong: " + cutUpdateError.message);
   }
 
+  // Auto-archive PDF Riwayat Input per potongan ke Google Drive (non-blocking)
+  try {
+    const { triggerAutoArchivePdfToDrive } = await import("@/actions/drive-pdf-actions");
+    await triggerAutoArchivePdfToDrive({
+      nomorMc: input.nomorMc,
+      potonganKe: input.potonganKeNum,
+    });
+  } catch {}
+
   const sheetUrl = process.env.GOOGLE_SHEET_URL || process.env.NEXT_PUBLIC_GOOGLE_SHEET_URL;
   if (sheetUrl && previousHeaders.length > 0) {
     type CutSheetHeader = {
