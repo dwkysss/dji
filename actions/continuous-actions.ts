@@ -571,8 +571,8 @@ export async function submitContinuousReport(inputData: ContinuousFormInput) {
     // Gunakan waktu asli submittedAt dari client (saat operator submit di mesin/lokal)
     // agar sinkronisasi terlambat akibat lag tidak mengubah jam atau shift operasional kerja
     const recordTime = validated.submittedAt ? parseAsWibDate(validated.submittedAt) : new Date();
-    const tanggalJam = getJakartaDateTimeString(recordTime);
-    const tgl = getShiftDate(recordTime);
+    let tanggalJam = getJakartaDateTimeString(recordTime);
+    let tgl = getShiftDate(recordTime);
 
     const rpmNum = validated.rpm ? parseInt(validated.rpm) : null;
     const potonganKeNum = validated.potonganKe
@@ -629,6 +629,41 @@ export async function submitContinuousReport(inputData: ContinuousFormInput) {
         if (finishMeterNum <= effectiveMeterStart) {
           throw new Error(`Finish Meter (${finishMeterNum}m) harus lebih besar dari Start Meter (${effectiveMeterStart}m).`);
         }
+      }
+    }
+
+    // GRACE WINDOW FINISH SHIFT 3 (07:10 - 07:25 WIB):
+    // Jika operator Shift 3 (malam) baru sempat klik FINISH meteran beberapa menit setelah 07:10 WIB,
+    // pastikan laporan FINISH tetap diatribusikan ke Shift 3 (hari operasional kemarin) apabila
+    // operator & mesin yang sama memang memiliki aktivitas di Shift 3 sebelumnya.
+    if (finishMeterNum !== null && validated.nomorMc && validated.pic) {
+      try {
+        const wibDate = new Date(recordTime.getTime() + 7 * 60 * 60 * 1000);
+        const totalMinutesWib = wibDate.getUTCHours() * 60 + wibDate.getUTCMinutes();
+        // 07:10 (430 mnt) s/d 07:25 (445 mnt) WIB
+        if (totalMinutesWib >= 430 && totalMinutesWib <= 445) {
+          const prevOpDate = new Date(wibDate.getTime() - 24 * 60 * 60 * 1000)
+            .toISOString()
+            .slice(0, 10);
+          const calDateStr = wibDate.toISOString().slice(0, 10);
+          const adminSupabase = await createAdminClient();
+          const { data: shift3Activity } = await adminSupabase
+            .from("production_headers")
+            .select("id")
+            .ilike("nomor_mc", validated.nomorMc.trim())
+            .eq("tgl", prevOpDate)
+            .ilike("pic", validated.pic.trim())
+            .gte("tanggal_jam", `${prevOpDate} 23:00:00`)
+            .lte("tanggal_jam", `${calDateStr} 07:09:59`)
+            .limit(1);
+
+          if (shift3Activity && shift3Activity.length > 0) {
+            tgl = prevOpDate;
+            tanggalJam = `${calDateStr} 07:09:59`;
+          }
+        }
+      } catch (graceErr) {
+        console.warn("[Shift3 Finish Grace] Gagal mengecek aktivitas Shift 3 sebelumnya:", graceErr);
       }
     }
 
@@ -700,12 +735,18 @@ export async function submitContinuousReport(inputData: ContinuousFormInput) {
                     } catch (e) {}
                   }
 
+                  const closingTgl = lastOpLatest.tgl || tgl;
+                  const closingTanggalJam =
+                    lastOpLatest.tgl && lastOpLatest.tgl !== tgl
+                      ? lastOpLatest.tanggal_jam || tanggalJam
+                      : tanggalJam;
+
                   await adminSupabase
                     .from("production_headers")
                     .insert({
                       id: closingHeaderId,
-                      tgl: lastOpLatest.tgl || tgl,
-                      tanggal_jam: tanggalJam,
+                      tgl: closingTgl,
+                      tanggal_jam: closingTanggalJam,
                       operator_id: lastOpLatest.operator_id,
                       group_id: closingGroupId,
                       design_id: lastOpLatest.design_id || validated.designId,

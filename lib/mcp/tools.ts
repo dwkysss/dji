@@ -5,6 +5,7 @@ import {
   getShiftName,
   normalizeGroupName,
   formatDurationSmart,
+  formatHHMM,
   parseAsWibDate,
 } from "@/lib/shift-utils";
 import {
@@ -288,10 +289,15 @@ async function executeDailyMachineReport(rawArgs: Record<string, unknown>) {
     total_meter: number;
     total_defects: number;
     total_downtime_seconds: number;
+    last_activity_ts: string;
+    last_activity_operator: string;
+    last_activity_group: string;
     by_group: Record<
       string,
       {
         operators: Set<string>;
+        first_input_ts: string;
+        last_input_ts: string;
         panel_valid: number;
         panel_bs: number;
         meter: number;
@@ -324,17 +330,29 @@ async function executeDailyMachineReport(rawArgs: Record<string, unknown>) {
         total_meter: 0,
         total_defects: 0,
         total_downtime_seconds: 0,
+        last_activity_ts: "",
+        last_activity_operator: "",
+        last_activity_group: "",
         by_group: {},
       });
     }
 
     const agg = machineMap.get(mc)!;
+    const opName = resolveOperatorName(h);
+    const tsStr = String(h.tanggal_jam || "");
+    if (tsStr && (!agg.last_activity_ts || tsStr >= agg.last_activity_ts)) {
+      agg.last_activity_ts = tsStr;
+      agg.last_activity_operator = opName;
+      agg.last_activity_group = group;
+    }
     if (h.design_id) agg.designs.add(String(h.design_id).trim());
     if (h.potongan_ke) agg.potongan_list.add(Number(h.potongan_ke));
 
     if (!agg.by_group[group]) {
       agg.by_group[group] = {
         operators: new Set(),
+        first_input_ts: tsStr,
+        last_input_ts: tsStr,
         panel_valid: 0,
         panel_bs: 0,
         meter: 0,
@@ -343,7 +361,11 @@ async function executeDailyMachineReport(rawArgs: Record<string, unknown>) {
       };
     }
     const gAgg = agg.by_group[group];
-    gAgg.operators.add(resolveOperatorName(h));
+    gAgg.operators.add(opName);
+    if (tsStr) {
+      if (!gAgg.first_input_ts || tsStr < gAgg.first_input_ts) gAgg.first_input_ts = tsStr;
+      if (!gAgg.last_input_ts || tsStr > gAgg.last_input_ts) gAgg.last_input_ts = tsStr;
+    }
 
     const dtSec = Math.max(0, Number(h.total_downtime_detik || 0));
     agg.total_downtime_seconds += dtSec;
@@ -403,6 +425,8 @@ async function executeDailyMachineReport(rawArgs: Record<string, unknown>) {
     for (const [grp, g] of Object.entries(m.by_group)) {
       groups[grp] = {
         operators: Array.from(g.operators),
+        first_input_wib: g.first_input_ts ? `${formatHHMM(g.first_input_ts)} WIB` : null,
+        last_input_wib: g.last_input_ts ? `${formatHHMM(g.last_input_ts)} WIB` : null,
         output: m.machine_type === "METERAN" ? round2(g.meter) : g.panel_valid,
         unit: m.machine_type === "METERAN" ? "meter" : "panel",
         panel_bs: g.panel_bs,
@@ -421,6 +445,9 @@ async function executeDailyMachineReport(rawArgs: Record<string, unknown>) {
       nomor_mc: m.nomor_mc,
       machine_type: m.machine_type,
       default_pcs: m.default_pcs,
+      current_active_operator: m.last_activity_operator || null,
+      current_active_group: m.last_activity_group || null,
+      last_activity_wib: m.last_activity_ts ? `${formatHHMM(m.last_activity_ts)} WIB` : null,
       designs: Array.from(m.designs),
       potongan_list: Array.from(m.potongan_list).sort((a, b) => a - b),
       total_output: round2(primaryOutput),
@@ -803,6 +830,8 @@ async function executeOperatorDailyPerformance(rawArgs: Record<string, unknown>)
     shifts: Set<string>;
     machines: Set<string>;
     active_days: Set<string>;
+    first_input_ts: string;
+    last_input_ts: string;
     panel_valid: number;
     panel_bs: number;
     meter_output: number;
@@ -817,6 +846,7 @@ async function executeOperatorDailyPerformance(rawArgs: Record<string, unknown>)
   };
 
   const opMap = new Map<string, OpAgg>();
+  const latestOperatorPerMachine = new Map<string, { operator: string; ts: string }>();
 
   for (const h of headers) {
     const group = resolveGroupName(h);
@@ -829,6 +859,12 @@ async function executeOperatorDailyPerformance(rawArgs: Record<string, unknown>)
     const isMeter = isMeterMachine(mc, configMap, h.total_produksi_meter);
     const opDate = resolveOperationalDate(h);
     const shift = h.tanggal_jam ? getShiftName(h.tanggal_jam) : "Shift 1";
+    const tsStr = String(h.tanggal_jam || "");
+
+    const prevLatest = latestOperatorPerMachine.get(mc);
+    if (tsStr && (!prevLatest || tsStr >= prevLatest.ts)) {
+      latestOperatorPerMachine.set(mc, { operator: opName, ts: tsStr });
+    }
 
     if (!opMap.has(opName)) {
       opMap.set(opName, {
@@ -837,6 +873,8 @@ async function executeOperatorDailyPerformance(rawArgs: Record<string, unknown>)
         shifts: new Set(),
         machines: new Set(),
         active_days: new Set(),
+        first_input_ts: tsStr,
+        last_input_ts: tsStr,
         panel_valid: 0,
         panel_bs: 0,
         meter_output: 0,
@@ -852,6 +890,10 @@ async function executeOperatorDailyPerformance(rawArgs: Record<string, unknown>)
     }
 
     const agg = opMap.get(opName)!;
+    if (tsStr) {
+      if (!agg.first_input_ts || tsStr < agg.first_input_ts) agg.first_input_ts = tsStr;
+      if (!agg.last_input_ts || tsStr > agg.last_input_ts) agg.last_input_ts = tsStr;
+    }
     agg.groups.add(group);
     agg.shifts.add(shift);
     agg.machines.add(mc);
@@ -906,11 +948,20 @@ async function executeOperatorDailyPerformance(rawArgs: Record<string, unknown>)
 
   const operators = allOps.slice(0, limit).map((o) => {
     const gradedTotal = o.grade_a + o.grade_b + o.grade_bs;
+    const currentlyActiveMachines = Array.from(latestOperatorPerMachine.entries())
+      .filter(([, v]) => v.operator === o.operator_name)
+      .map(([mc]) => mc)
+      .sort();
+
     return {
       operator_name: o.operator_name,
       groups: Array.from(o.groups).sort(),
       shifts: Array.from(o.shifts).sort(),
       machines: Array.from(o.machines).sort(),
+      currently_active_on_machines: currentlyActiveMachines,
+      first_input_wib: o.first_input_ts ? `${formatHHMM(o.first_input_ts)} WIB` : null,
+      last_input_wib: o.last_input_ts ? `${formatHHMM(o.last_input_ts)} WIB` : null,
+      entries_count: o.entries_count,
       active_days: o.active_days.size,
       panel_valid: o.panel_valid,
       panel_bs: o.panel_bs,
