@@ -6,49 +6,68 @@ export async function getAvailableMendingFilters() {
   try {
     const supabase = await createClient();
     
-    // Step 1: Get all items that haven't been mended yet (pending mending)
-    const { data: pendingMending, error: err1 } = await supabase
-      .from("production_details")
-      .select(`
-        pcs_index,
-        production_headers!inner (
-          nomor_mc,
-          design_id,
-          potongan_ke
-        )
-      `)
-      .not("final_inspection_id", "is", null)
-      .is("status_mending", null)
-      .neq("production_headers.panel_no", "BERHENTI")
-      .neq("production_headers.panel_no", "Downtime Mekanik (Direct)");
+    // Step 1: Get all items that haven't been mended yet (paginated to bypass Supabase 1000-row cap)
+    const PAGE_SIZE = 1000;
+    const MAX_PAGES = 15;
+    const pendingMending: any[] = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE_SIZE;
+      const { data: chunk, error: err1 } = await supabase
+        .from("production_details")
+        .select(`
+          pcs_index,
+          production_headers!inner (
+            nomor_mc,
+            design_id,
+            potongan_ke
+          )
+        `)
+        .not("final_inspection_id", "is", null)
+        .is("status_mending", null)
+        .eq("is_deleted", false)
+        .neq("production_headers.panel_no", "BERHENTI")
+        .neq("production_headers.panel_no", "Downtime Mekanik (Direct)")
+        .range(from, from + PAGE_SIZE - 1);
 
-    if (err1) {
-      if (err1.message.includes("status_mending")) {
-        return { success: false, error: "Tabel belum memiliki kolom status_mending. Harap jalankan script SQL migrasi." };
+      if (err1) {
+        if (err1.message.includes("status_mending")) {
+          return { success: false, error: "Tabel belum memiliki kolom status_mending. Harap jalankan script SQL migrasi." };
+        }
+        return { success: false, error: err1.message };
       }
-      return { success: false, error: err1.message };
+      if (!chunk || chunk.length === 0) break;
+      pendingMending.push(...chunk);
+      if (chunk.length < PAGE_SIZE) break;
     }
 
-    // Step 2: Get all items still pending inspection (not yet inspected)
-    const { data: pendingInspection, error: err2 } = await supabase
-      .from("production_details")
-      .select(`
-        pcs_index,
-        kategori_masalah,
-        is_deleted,
-        production_headers!inner (
-          nomor_mc,
-          design_id,
-          potongan_ke,
-          panel_no
-        )
-      `)
-      .is("final_inspection_id", null)
-      .eq("is_deleted", false)
-      .neq("production_headers.panel_no", "BERHENTI")
-      .neq("production_headers.panel_no", "Downtime Mekanik (Direct)");
+    // Step 2: Get all items still pending inspection (paginated to bypass Supabase 1000-row cap)
+    const pendingInspection: any[] = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE_SIZE;
+      const { data: chunk, error: err2 } = await supabase
+        .from("production_details")
+        .select(`
+          pcs_index,
+          kategori_masalah,
+          is_deleted,
+          production_headers!inner (
+            nomor_mc,
+            design_id,
+            potongan_ke,
+            panel_no
+          )
+        `)
+        .is("final_inspection_id", null)
+        .eq("is_deleted", false)
+        .neq("production_headers.panel_no", "BERHENTI")
+        .neq("production_headers.panel_no", "Downtime Mekanik (Direct)")
+        .range(from, from + PAGE_SIZE - 1);
 
-    if (err2) return { success: false, error: err2.message };
+      if (err2) return { success: false, error: err2.message };
+      if (!chunk || chunk.length === 0) break;
+      pendingInspection.push(...chunk);
+      if (chunk.length < PAGE_SIZE) break;
+    }
 
     // Build set of PCS groups that still have uninspected items
     const pendingInspGroups = new Set<string>();
@@ -843,33 +862,43 @@ export async function getPendingMendingDetailsByDate(tanggalOrParams: string | {
   try {
     const supabase = await createClient();
     
-    let query = supabase
-      .from("production_details")
-      .select(`
-        id, 
-        pcs_index, 
-        jml_hasil_produksi, 
-        meter_kain, 
-        roll_no, 
-        final_inspection_id, 
-        status_inspeksi,
-        status_mending,
-        is_deleted,
-        header_id,
-        production_headers!inner (
-          id, tanggal_jam, panel_no, nomor_mc, tgl, tanggal_potong, design_id, potongan_ke, meter_awal, meter_akhir
-        )
-      `)
-      .not("final_inspection_id", "is", null)
-      .is("status_mending", null)
-      .neq("production_headers.panel_no", "BERHENTI")
-      .neq("production_headers.panel_no", "Downtime Mekanik (Direct)")
-      .limit(3000);
+    const PAGE_SIZE = 1000;
+    const MAX_PAGES = 15;
+    const data: any[] = [];
 
-    const { data, error } = await query;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE_SIZE;
+      const { data: chunk, error } = await supabase
+        .from("production_details")
+        .select(`
+          id, 
+          pcs_index, 
+          jml_hasil_produksi, 
+          meter_kain, 
+          roll_no, 
+          final_inspection_id, 
+          status_inspeksi,
+          status_mending,
+          is_deleted,
+          header_id,
+          production_headers!inner (
+            id, tanggal_jam, panel_no, nomor_mc, tgl, tanggal_potong, design_id, potongan_ke, meter_awal, meter_akhir
+          )
+        `)
+        .not("final_inspection_id", "is", null)
+        .is("status_mending", null)
+        .eq("is_deleted", false)
+        .neq("production_headers.panel_no", "BERHENTI")
+        .neq("production_headers.panel_no", "Downtime Mekanik (Direct)")
+        .range(from, from + PAGE_SIZE - 1);
 
-    if (error) return { success: false, error: error.message };
-    if (!data || data.length === 0) return { success: true, data: [] };
+      if (error) return { success: false, error: error.message };
+      if (!chunk || chunk.length === 0) break;
+      data.push(...chunk);
+      if (chunk.length < PAGE_SIZE) break;
+    }
+
+    if (data.length === 0) return { success: true, data: [] };
 
     let startDate: string | undefined;
     let endDate: string | undefined;
