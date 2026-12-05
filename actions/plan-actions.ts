@@ -1153,12 +1153,12 @@ export async function getPlansSupplementData(
 
       const gradeSrc = fin || mnd;
       if (gradeSrc && !isMeter) {
-        const totalForGrade = gradeSrc.total || prod?.panelCount || gradeSrc.a + gradeSrc.b + gradeSrc.bs;
+        const totalForGrade = (gradeSrc.a + gradeSrc.b) || prod?.panelCount || 0;
         if (totalForGrade > 0) {
           metrics.grade_a = String(gradeSrc.a);
           metrics.grade_b = String(gradeSrc.b);
           metrics.grade_bs = String(gradeSrc.bs);
-          metrics.grade = computePanelOverallGrade(totalForGrade, gradeSrc.bs);
+          metrics.grade = computePanelOverallGrade(totalForGrade, gradeSrc.b);
         }
       }
 

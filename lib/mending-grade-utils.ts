@@ -225,7 +225,7 @@ export const calculateOverallGradeData = (
       totalCacat = calculateMeterDefectPoints(cacatItems);
     }
   } else {
-    // Panel: Panel yang dihapus (soft-delete) tidak disertakan
+    // Panel: Panel yang dihapus (soft-delete) maupun panel BS (termasuk BS AWAL & BS AKHIR) tidak disertakan dalam perhitungan Grade Keseluruhan
     const validItems = (items || []).filter((i: any) => {
       if (!i || i.isTotalRow) return false;
       const isDel = !!i.isDeleted || !!i.is_deleted || !!i.detail?.is_deleted ||
@@ -234,14 +234,8 @@ export const calculateOverallGradeData = (
         i.status_final_mending === "Dihapus" || i.detail?.status_final_mending === "Dihapus" ||
         (i.keterangan_cacat || "").includes("[DIHAPUS]") || (i.detail?.keterangan_cacat || "").includes("[DIHAPUS]") ||
         (i.detail_masalah || "").includes("PANEL DIHAPUS") || (i.detail?.detail_masalah || "").includes("PANEL DIHAPUS");
-      return !isDel;
-    });
+      if (isDel) return false;
 
-    // Sesuai aturan: Untuk penentuan Grade Keseluruhan (Overall Grade), perhitungan cacat hanya dihitung berdasarkan BS saja (Grade B tidak termasuk).
-    // Nilai panel BS AWAL serta BS AKHIR juga termasuk dalam hitungan total panel dan total cacat BS.
-    totalQty = validItems.length;
-
-    validItems.forEach((i: any) => {
       const isBsAwalAkhirRow = isBsAwalAkhir(i) || isBsAwalAkhir(i.detail);
       const effectiveGrade = (
         i.hasil_final ||
@@ -254,6 +248,27 @@ export const calculateOverallGradeData = (
       ).toString().trim().toUpperCase();
 
       if (effectiveGrade === "BS" || isBsAwalAkhirRow) {
+        return false;
+      }
+      return true;
+    });
+
+    // Untuk penentuan Grade Keseluruhan (Overall Grade), panel BS tidak disertakan (baik di total panel maupun total cacat).
+    // Cacat dihitung berdasarkan panel Grade B saja.
+    totalQty = validItems.length;
+
+    validItems.forEach((i: any) => {
+      const effectiveGrade = (
+        i.hasil_final ||
+        i.status_final_mending ||
+        i.detail?.status_final_mending ||
+        i.hasil_mending ||
+        i.status_mending ||
+        i.detail?.status_mending ||
+        ""
+      ).toString().trim().toUpperCase();
+
+      if (effectiveGrade === "B" || effectiveGrade === "GRADE B") {
         totalCacat += 1;
       }
     });

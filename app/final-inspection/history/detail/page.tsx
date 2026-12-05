@@ -51,6 +51,27 @@ function FinalInspectionDetailContent() {
   const firstHeader = items[0]?.production_details?.production_headers || {};
   const isMeteran = firstHeader.panel_no === "METERAN";
 
+  const { earliestProdDate, actualTanggalPotong } = React.useMemo(() => {
+    let earliest = "";
+    let cutDate = "";
+    for (const it of items) {
+      const h = it?.production_details?.production_headers;
+      if (!h) continue;
+      const tgl = String(h.tgl || "").trim().slice(0, 10);
+      if (tgl && (!earliest || tgl < earliest)) {
+        earliest = tgl;
+      }
+      const tp = String(h.tanggal_potong || "").trim().slice(0, 10);
+      if (tp && tp > cutDate) {
+        cutDate = tp;
+      }
+    }
+    return {
+      earliestProdDate: earliest || firstHeader.tgl || firstHeader.tanggal_jam || "-",
+      actualTanggalPotong: cutDate || firstHeader.tanggal_potong || batch?.tanggal_final || "-",
+    };
+  }, [items, firstHeader, batch?.tanggal_final]);
+
   const overallGradeData = React.useMemo(() => {
     return calculateOverallGradeData(
       items
@@ -360,7 +381,8 @@ function FinalInspectionDetailContent() {
             courseRpm={`${firstHeader.course || "-"} / ${firstHeader.rpm || "-"}`}
             noCustomer={firstHeader.no_customer || firstHeader.no_order_barang || "-"}
             noOrder={firstHeader.no_order_barang || "-"}
-            tanggalPotong={batch.tanggal_final || "-"}
+            tanggalProduksi={earliestProdDate}
+            tanggalPotong={actualTanggalPotong}
             statusMatching={firstHeader.status_matching || "OK"}
             pick={firstHeader.pick || "-"}
             benangDasar={firstHeader.jenis_benang_dasar || "-"}

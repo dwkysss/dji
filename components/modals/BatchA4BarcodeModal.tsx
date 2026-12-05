@@ -19,11 +19,12 @@ interface BatchA4BarcodeModalProps {
   plans: PlanBarcodeData[];
 }
 
-type GridPresetKey = "2x3" | "2x2" | "1x2";
+type GridPresetKey = "2x3" | "2x2" | "1x2" | "a5-portrait" | "a5";
 
 interface GridPresetConfig {
   key: GridPresetKey;
   label: string;
+  paperSize: "A4" | "A5";
   orientation: "portrait" | "landscape";
   perPage: number;
   cols: number;
@@ -36,6 +37,7 @@ const GRID_PRESETS: Record<GridPresetKey, GridPresetConfig> = {
   "2x3": {
     key: "2x3",
     label: "2×3 (6 / A4)",
+    paperSize: "A4",
     orientation: "portrait",
     perPage: 6,
     cols: 2,
@@ -46,6 +48,7 @@ const GRID_PRESETS: Record<GridPresetKey, GridPresetConfig> = {
   "2x2": {
     key: "2x2",
     label: "2×2 Lanskap (4 / A4)",
+    paperSize: "A4",
     orientation: "landscape",
     perPage: 4,
     cols: 2,
@@ -56,12 +59,35 @@ const GRID_PRESETS: Record<GridPresetKey, GridPresetConfig> = {
   "1x2": {
     key: "1x2",
     label: "1×2 (2 / A4)",
+    paperSize: "A4",
     orientation: "portrait",
     perPage: 2,
     cols: 1,
     rows: 2,
     sizeHint: "~19,4 × 13,8 cm",
     previewQrSize: 145,
+  },
+  "a5-portrait": {
+    key: "a5-portrait",
+    label: "A5 Potret 90° (1 / A5)",
+    paperSize: "A5",
+    orientation: "portrait",
+    perPage: 1,
+    cols: 1,
+    rows: 1,
+    sizeHint: "Kertas A5 berdiri • Auto putar 90°",
+    previewQrSize: 150,
+  },
+  a5: {
+    key: "a5",
+    label: "A5 Lanskap (1 / A5)",
+    paperSize: "A5",
+    orientation: "landscape",
+    perPage: 1,
+    cols: 1,
+    rows: 1,
+    sizeHint: "21,0 × 14,8 cm • Tanpa potong",
+    previewQrSize: 150,
   },
 };
 
@@ -104,6 +130,9 @@ export default function BatchA4BarcodeModal({
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
 
   const preset = GRID_PRESETS[gridPreset];
+  const isA5 = preset.paperSize === "A5";
+  const isA5Portrait = gridPreset === "a5-portrait";
+  const isLargeCard = gridPreset === "1x2" || gridPreset === "a5" || gridPreset === "a5-portrait";
 
   const publicBaseUrl =
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
@@ -155,9 +184,8 @@ export default function BatchA4BarcodeModal({
             : `${totalPcs} PCS`
           : `1 ${isMeter ? "Roll" : "PCS"}`;
 
-        const trackPath = `/track/${encodeURIComponent(mcClean)}/${plan.potongan_ke}${
-          hasMultiPcs && expandAllPcs ? `?pcs=${i}` : ""
-        }`;
+        const trackPath = `/track/${encodeURIComponent(mcClean)}/${plan.potongan_ke}${hasMultiPcs && expandAllPcs ? `?pcs=${i}` : ""
+          }`;
 
         items.push({
           key: `${mcClean}-${plan.potongan_ke}-pcs${i}-${items.length}`,
@@ -191,7 +219,7 @@ export default function BatchA4BarcodeModal({
     const totalPages = Math.ceil(total / preset.perPage);
     const result: (LabelItem | null)[][] = [];
 
-    if (cutAndStack && totalPages > 1) {
+    if (cutAndStack && preset.perPage > 1 && totalPages > 1) {
       // Cut-and-Stack imposition: slot s pada lembar p berisi index (s * totalPages + p)
       // Sehingga setelah tumpukan A4 dibelah sekali & ditumpuk, nomor potongan langsung berurutan!
       for (let p = 0; p < totalPages; p++) {
@@ -294,15 +322,14 @@ export default function BatchA4BarcodeModal({
                       <div class="row"><span class="lbl">${item.isMeter ? "Jumlah Meter:" : "Jumlah Panel:"}</span><span class="val">${pv(item.jumlahText)}</span></div>
                       <div class="row"><span class="lbl">Berat Kain:</span><span class="val">${pv(item.beratKainText)}</span></div>
                       <div class="row"><span class="lbl">Tgl Potong:</span><span class="val">${pv(item.tanggalPotongText)}</span></div>
-                      ${
-                        !item.isMeter
-                          ? `<div class="grade-breakdown">
+                      ${!item.isMeter
+                ? `<div class="grade-breakdown">
                               <div class="gb-col"><div class="gb-hdr">A</div><div class="gb-val">${pv(item.gradeAText)}</div></div>
                               <div class="gb-col"><div class="gb-hdr">B</div><div class="gb-val">${pv(item.gradeBText)}</div></div>
                               <div class="gb-col"><div class="gb-hdr">BS</div><div class="gb-val">${pv(item.gradeBsText)}</div></div>
                             </div>`
-                          : ""
-                      }
+                : ""
+              }
                     </div>
                   </div>
                 </div>
@@ -324,11 +351,11 @@ export default function BatchA4BarcodeModal({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Cetak QR Potongan A4 — ${preset.label} (${labelItems.length} Label)</title>
+          <title>Cetak QR Potongan ${preset.paperSize} — ${preset.label} (${labelItems.length} Label)</title>
           <style>
             @page {
-              size: A4 ${preset.orientation};
-              margin: 8mm;
+              size: ${preset.paperSize} ${preset.orientation};
+              margin: ${isA5 ? "6mm" : "8mm"};
             }
             * {
               box-sizing: border-box;
@@ -343,8 +370,22 @@ export default function BatchA4BarcodeModal({
               print-color-adjust: exact !important;
             }
             .a4-page {
-              width: ${preset.orientation === "landscape" ? "280mm" : "194mm"};
-              height: ${preset.orientation === "landscape" ? "193mm" : "280mm"};
+              width: ${isA5Portrait
+        ? "136mm"
+        : isA5
+          ? "198mm"
+          : preset.orientation === "landscape"
+            ? "280mm"
+            : "194mm"
+      };
+              height: ${isA5Portrait
+        ? "197mm"
+        : isA5
+          ? "135mm"
+          : preset.orientation === "landscape"
+            ? "193mm"
+            : "280mm"
+      };
               display: grid;
               gap: 0;
             }
@@ -359,6 +400,11 @@ export default function BatchA4BarcodeModal({
             .preset-1x2 {
               grid-template-columns: 1fr;
               grid-template-rows: repeat(2, 1fr);
+            }
+            .preset-a5,
+            .preset-a5-portrait {
+              grid-template-columns: 1fr;
+              grid-template-rows: 1fr;
             }
             .page-break {
               page-break-after: always;
@@ -628,87 +674,152 @@ export default function BatchA4BarcodeModal({
               padding-top: 2mm;
             }
 
-            /* ── Preset 1x2 (2 label / A4 — Setengah A4 Ekstra Besar) ── */
+            /* ── Preset 1x2 (2 label / A4), A5 Lanskap, & A5 Potret (diputar 90°) ── */
             .preset-1x2 .cell {
               padding: 5mm;
             }
-            .preset-1x2 .card {
+            .preset-a5 .cell {
+              border: none;
+              padding: 0;
+            }
+            .preset-a5-portrait {
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              overflow: hidden;
+            }
+            .preset-a5-portrait .cell {
+              border: none;
+              padding: 0;
+              width: 136mm;
+              height: 197mm;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              overflow: visible;
+            }
+            .preset-1x2 .card,
+            .preset-a5 .card,
+            .preset-a5-portrait .card {
               padding: 6mm 8mm;
               border-width: 2.2pt;
             }
-            .preset-1x2 .card-header {
+            .preset-a5-portrait .card {
+              width: 197mm;
+              height: 136mm;
+              flex-shrink: 0;
+              transform: rotate(90deg);
+              transform-origin: center center;
+            }
+            .preset-1x2 .card-header,
+            .preset-a5 .card-header,
+            .preset-a5-portrait .card-header {
               padding-bottom: 3mm;
               border-bottom-width: 1.6pt;
             }
-            .preset-1x2 .brand-logo {
+            .preset-1x2 .brand-logo,
+            .preset-a5 .brand-logo,
+            .preset-a5-portrait .brand-logo {
               height: 12mm;
             }
-            .preset-1x2 .mc-badge {
+            .preset-1x2 .mc-badge,
+            .preset-a5 .mc-badge,
+            .preset-a5-portrait .mc-badge {
               font-size: 15pt;
               padding: 1.5mm 4.5mm;
               border-width: 1.6pt;
             }
-            .preset-1x2 .card-body {
+            .preset-1x2 .card-body,
+            .preset-a5 .card-body,
+            .preset-a5-portrait .card-body {
               gap: 8mm;
               padding: 4mm 0;
             }
-            .preset-1x2 .left-col {
+            .preset-1x2 .left-col,
+            .preset-a5 .left-col,
+            .preset-a5-portrait .left-col {
               gap: 3.5mm;
             }
-            .preset-1x2 .qr-box {
+            .preset-1x2 .qr-box,
+            .preset-a5 .qr-box,
+            .preset-a5-portrait .qr-box {
               width: 62mm;
               height: 62mm;
               padding: 2mm;
             }
-            .preset-1x2 .qr-box svg {
+            .preset-1x2 .qr-box svg,
+            .preset-a5 .qr-box svg,
+            .preset-a5-portrait .qr-box svg {
               width: 57mm;
               height: 57mm;
             }
-            .preset-1x2 .grade-box {
+            .preset-1x2 .grade-box,
+            .preset-a5 .grade-box,
+            .preset-a5-portrait .grade-box {
               width: 62mm;
               border-width: 2.2pt;
               border-radius: 3mm;
             }
-            .preset-1x2 .grade-lbl {
+            .preset-1x2 .grade-lbl,
+            .preset-a5 .grade-lbl,
+            .preset-a5-portrait .grade-lbl {
               font-size: 10.5pt;
               letter-spacing: 1.2px;
               padding: 1.3mm 2mm;
             }
-            .preset-1x2 .grade-val {
+            .preset-1x2 .grade-val,
+            .preset-a5 .grade-val,
+            .preset-a5-portrait .grade-val {
               height: 17mm;
               font-size: 26pt;
             }
-            .preset-1x2 .info-col {
+            .preset-1x2 .info-col,
+            .preset-a5 .info-col,
+            .preset-a5-portrait .info-col {
               gap: 2.2mm;
             }
-            .preset-1x2 .row {
+            .preset-1x2 .row,
+            .preset-a5 .row,
+            .preset-a5-portrait .row {
               flex-direction: row;
               justify-content: space-between;
               align-items: baseline;
               border-bottom: 0.75pt dotted #cbd5e1;
               padding-bottom: 1.4mm;
             }
-            .preset-1x2 .lbl {
+            .preset-1x2 .lbl,
+            .preset-a5 .lbl,
+            .preset-a5-portrait .lbl {
               font-size: 10.5pt;
             }
-            .preset-1x2 .val {
+            .preset-1x2 .val,
+            .preset-a5 .val,
+            .preset-a5-portrait .val {
               font-size: 11.5pt;
               text-align: right;
             }
-            .preset-1x2 .grade-breakdown {
+            .preset-1x2 .grade-breakdown,
+            .preset-a5 .grade-breakdown,
+            .preset-a5-portrait .grade-breakdown {
               margin-top: 2.2mm;
               border-width: 1.6pt;
               border-radius: 2.5mm;
             }
-            .preset-1x2 .gb-hdr {
+            .preset-1x2 .gb-hdr,
+            .preset-a5 .gb-hdr,
+            .preset-a5-portrait .gb-hdr {
               font-size: 9pt;
               padding: 1mm 1.5mm;
             }
-            .preset-1x2 .gb-val {
+            .preset-1x2 .gb-val,
+            .preset-a5 .gb-val,
+            .preset-a5-portrait .gb-val {
               height: 10mm;
               font-size: 13pt;
             }
-            .preset-1x2 .card-footer {
+            .preset-1x2 .card-footer,
+            .preset-a5 .card-footer,
+            .preset-a5-portrait .card-footer {
               font-size: 10pt;
               padding-top: 2.5mm;
             }
@@ -762,13 +873,14 @@ export default function BatchA4BarcodeModal({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2 flex-wrap">
-                <span>Cetak QR Kertas A4</span>
+                <span>Cetak QR Kertas {preset.paperSize}</span>
                 <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-sky-100 text-[#0070bc] font-bold">
-                  {labelItems.length} Label • {pages.length} Lembar A4
+                  {labelItems.length} Label • {pages.length} Lembar {preset.paperSize}
                 </span>
               </h3>
               <p className="text-[11px] sm:text-xs text-slate-500 font-medium truncate">
-                Mode {preset.label} ({preset.sizeHint}) • Hemat tinta hitam-putih • Garis potong lurus
+                Mode {preset.label} ({preset.sizeHint}) • Hemat tinta hitam-putih •{" "}
+                {isA5 ? "Langsung cetak tanpa potong kertas" : "Garis potong lurus"}
               </p>
             </div>
           </div>
@@ -788,10 +900,10 @@ export default function BatchA4BarcodeModal({
           <div className="flex items-center gap-2 flex-wrap">
             <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
               <LayoutGrid className="w-3.5 h-3.5 text-[#0070bc]" />
-              Tata Letak A4:
+              Kertas & Tata Letak:
             </span>
-            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200/80 gap-1">
-              {(["2x3", "2x2", "1x2"] as GridPresetKey[]).map((key) => {
+            <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-xl border border-slate-200/80 gap-1">
+              {(["2x3", "2x2", "1x2", "a5-portrait", "a5"] as GridPresetKey[]).map((key) => {
                 const cfg = GRID_PRESETS[key];
                 const isActive = gridPreset === key;
                 return (
@@ -799,11 +911,10 @@ export default function BatchA4BarcodeModal({
                     key={key}
                     type="button"
                     onClick={() => setGridPreset(key)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer ${
-                      isActive
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer ${isActive
                         ? "bg-[#0070bc] text-white shadow-xs"
                         : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
-                    }`}
+                      }`}
                   >
                     {cfg.label}
                   </button>
@@ -813,13 +924,12 @@ export default function BatchA4BarcodeModal({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {pages.length > 1 && (
+            {preset.perPage > 1 && pages.length > 1 && (
               <label
-                className={`inline-flex items-center gap-2 cursor-pointer select-none border px-3 py-1.5 rounded-xl transition-colors ${
-                  cutAndStack
+                className={`inline-flex items-center gap-2 cursor-pointer select-none border px-3 py-1.5 rounded-xl transition-colors ${cutAndStack
                     ? "bg-emerald-50 border-emerald-300 text-emerald-900"
                     : "bg-slate-50 border-slate-200 text-slate-600"
-                }`}
+                  }`}
                 title="Susunan Cut & Stack: setelah tumpukan kertas dibelah sekali lalu ditumpuk, nomor potongan langsung berurutan tanpa disusun ulang"
               >
                 <input
@@ -850,8 +960,21 @@ export default function BatchA4BarcodeModal({
               </label>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold">
-                <Scissors className="w-3.5 h-3.5 text-slate-400" />
-                Garis putus-putus siap gunting
+                {isA5 ? (
+                  <>
+                    <Printer className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="text-emerald-700 font-bold">
+                      {isA5Portrait
+                        ? "Kertas A5 berdiri • Otomatis putar 90° saat cetak"
+                        : "Kertas A5 siap pakai (tanpa gunting)"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Scissors className="w-3.5 h-3.5 text-slate-400" />
+                    Garis putus-putus siap gunting
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -865,30 +988,31 @@ export default function BatchA4BarcodeModal({
           {pages.map((pageItems, pageIdx) => (
             <div key={pageIdx} className="space-y-2">
               <div
-                className={`flex items-center justify-between mx-auto px-1 ${
-                  preset.orientation === "landscape" ? "max-w-[780px]" : "max-w-[680px]"
-                }`}
+                className={`flex items-center justify-between mx-auto px-1 ${preset.orientation === "landscape" || isA5Portrait
+                    ? "max-w-[780px]"
+                    : "max-w-[680px]"
+                  }`}
               >
                 <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                  Lembar A4 {preset.orientation === "landscape" ? "Lanskap" : "Potret"} #{pageIdx + 1} dari {pages.length}
+                  Lembar {preset.paperSize} {isA5Portrait ? "Potret (Putar 90° saat cetak)" : preset.orientation === "landscape" ? "Lanskap" : "Potret"} #{pageIdx + 1} dari {pages.length}
                 </span>
                 <span className="text-[11px] font-semibold text-slate-400">
                   {pageItems.filter(Boolean).length} / {preset.perPage} slot terisi ({preset.sizeHint})
                 </span>
               </div>
 
-              {/* Simulated A4 Sheet */}
+              {/* Simulated Sheet */}
               <div
-                className={`mx-auto bg-white shadow-md border border-slate-300 rounded-xl p-3 sm:p-4 ${
-                  preset.orientation === "landscape" ? "max-w-[780px]" : "max-w-[680px]"
-                }`}
+                className={`mx-auto bg-white shadow-md border border-slate-300 rounded-xl p-3 sm:p-4 ${preset.orientation === "landscape" || isA5Portrait
+                    ? "max-w-[780px]"
+                    : "max-w-[680px]"
+                  }`}
               >
                 <div
-                  className={`grid gap-0 ${
-                    gridPreset === "1x2"
+                  className={`grid gap-0 ${isLargeCard
                       ? "grid-cols-1"
                       : "grid-cols-1 sm:grid-cols-2"
-                  }`}
+                    }`}
                 >
                   {pageItems.map((item, slotIdx) =>
                     !item ? (
@@ -899,202 +1023,193 @@ export default function BatchA4BarcodeModal({
                         Slot Kosong
                       </div>
                     ) : (
-                    <div
-                      key={item.key}
-                      className="border border-dashed border-slate-300 p-2 sm:p-2.5 flex"
-                    >
                       <div
-                        className={`w-full border-2 border-slate-900 rounded-xl flex flex-col justify-between bg-white ${
-                          gridPreset === "1x2"
-                            ? "p-4 sm:p-5 gap-3"
-                            : gridPreset === "2x2"
-                            ? "p-3 sm:p-3.5 gap-2.5"
-                            : "p-2.5 gap-2"
-                        }`}
+                        key={item.key}
+                        className={
+                          isA5
+                            ? "p-0 flex"
+                            : "border border-dashed border-slate-300 p-2 sm:p-2.5 flex"
+                        }
                       >
-                        {/* Card Header */}
-                        <div className="flex items-center justify-between border-b-2 border-slate-900 pb-1.5 gap-2">
-                          <img
-                            src="/assets/dji-logo.png"
-                            alt="Logo DJI"
-                            className={`object-contain w-auto shrink-0 ${
-                              gridPreset === "1x2"
-                                ? "h-9"
-                                : gridPreset === "2x2"
-                                ? "h-7"
-                                : "h-6"
-                            }`}
-                          />
-                          <span
-                            className={`font-black text-slate-900 border border-slate-900 rounded-md px-2 py-0.5 ${
-                              gridPreset === "1x2"
-                                ? "text-sm px-3"
-                                : gridPreset === "2x2"
-                                ? "text-xs"
-                                : "text-[11px]"
-                            }`}
-                          >
-                            {item.mcClean} • POT {item.potongan_ke}
-                          </span>
-                        </div>
-
-                        {/* Card Body */}
                         <div
-                          className={`flex items-center py-1 flex-row ${
-                            gridPreset === "1x2"
-                              ? "gap-5"
+                          className={`w-full border-2 border-slate-900 rounded-xl flex flex-col justify-between bg-white ${isLargeCard
+                              ? "p-4 sm:p-5 gap-3"
                               : gridPreset === "2x2"
-                              ? "gap-3.5"
-                              : "gap-3"
-                          }`}
-                        >
-                          <div className="shrink-0 flex flex-col items-center gap-1.5">
-                            <div
-                              data-qr-key={item.key}
-                              className="p-1.5 border border-slate-200 rounded-lg bg-white"
-                            >
-                              <QRCodeSVG
-                                value={item.qrTrackingUrl}
-                                size={preset.previewQrSize}
-                                level="M"
-                                includeMargin={false}
-                              />
-                            </div>
-                            <div
-                              className={`w-full border-2 border-slate-900 rounded-lg overflow-hidden flex flex-col bg-white ${
-                                gridPreset === "1x2"
-                                  ? "rounded-xl"
-                                  : "rounded-lg"
-                              }`}
-                            >
-                              <div
-                                className={`bg-slate-900 text-white text-center font-black uppercase tracking-widest leading-none ${
-                                  gridPreset === "1x2"
-                                    ? "text-[11px] py-1.5"
-                                    : gridPreset === "2x2"
-                                    ? "text-[9.5px] py-1"
-                                    : "text-[8px] py-0.5"
-                                }`}
-                              >
-                                GRADE
-                              </div>
-                              <div
-                                className={`flex items-center justify-center font-black text-slate-900 ${
-                                  gridPreset === "1x2"
-                                    ? "h-12 text-3xl"
-                                    : gridPreset === "2x2"
-                                    ? "h-9 text-2xl"
-                                    : "h-8 text-lg"
-                                }`}
-                              >
-                                {item.gradeText || "\u00A0"}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div
-                            className={`flex-1 min-w-0 w-full ${
-                              gridPreset === "1x2"
-                                ? "space-y-1.5 text-xs sm:text-sm"
-                                : gridPreset === "2x2"
-                                ? "space-y-1 text-[10.5px]"
-                                : "space-y-0.5 text-[9.5px]"
+                                ? "p-3 sm:p-3.5 gap-2.5"
+                                : "p-2.5 gap-2"
                             }`}
-                          >
-                            {[
-                              { label: "Desain:", val: item.design_id },
-                              { label: "No. Order:", val: item.no_order_barang },
-                              { label: "Customer:", val: item.no_customer },
-                              { label: "Mesin / Potongan:", val: item.mcPotText },
-                              { label: "PCS / Roll:", val: item.pcsRollText },
-                              { label: item.isMeter ? "Jumlah Meter:" : "Jumlah Panel:", val: item.jumlahText },
-                              { label: "Berat Kain:", val: item.beratKainText },
-                              { label: "Tgl Potong:", val: item.tanggalPotongText },
-                            ].map((row) => (
-                              <div
-                                key={row.label}
-                                className={`flex items-baseline justify-between gap-1.5 border-b border-dotted border-slate-200 ${
-                                  gridPreset === "2x3" ? "pb-0.5" : "pb-1"
+                        >
+                          {/* Card Header */}
+                          <div className="flex items-center justify-between border-b-2 border-slate-900 pb-1.5 gap-2">
+                            <img
+                              src="/assets/dji-logo.png"
+                              alt="Logo DJI"
+                              className={`object-contain w-auto shrink-0 ${isLargeCard
+                                  ? "h-9"
+                                  : gridPreset === "2x2"
+                                    ? "h-7"
+                                    : "h-6"
                                 }`}
-                              >
-                                <span
-                                  className={`font-bold text-slate-500 shrink-0 ${
-                                    gridPreset === "2x3"
-                                      ? "text-[8.5px]"
-                                      : gridPreset === "2x2"
-                                      ? "text-[9.5px]"
-                                      : "text-[11px]"
-                                  }`}
-                                >
-                                  {row.label}
-                                </span>
-                                <span className="font-extrabold text-slate-900 text-right truncate">
-                                  {row.val || "\u00A0"}
-                                </span>
-                              </div>
-                            ))}
-
-                            {!item.isMeter && (
-                              <div
-                                className={`border border-slate-900 rounded-md overflow-hidden grid grid-cols-3 divide-x divide-slate-900 bg-white ${
-                                  gridPreset === "1x2"
-                                    ? "mt-2 border-2 rounded-lg"
-                                    : gridPreset === "2x2"
-                                    ? "mt-1.5 border-[1.5px]"
-                                    : "mt-1"
+                            />
+                            <span
+                              className={`font-black text-slate-900 border border-slate-900 rounded-md px-2 py-0.5 ${isLargeCard
+                                  ? "text-sm px-3"
+                                  : gridPreset === "2x2"
+                                    ? "text-xs"
+                                    : "text-[11px]"
                                 }`}
-                              >
-                                {[
-                                  { label: "A", val: item.gradeAText },
-                                  { label: "B", val: item.gradeBText },
-                                  { label: "BS", val: item.gradeBsText },
-                                ].map((g) => (
-                                  <div key={g.label} className="flex flex-col">
-                                    <div
-                                      className={`bg-slate-100 border-b border-slate-900 text-center font-black text-slate-800 leading-none ${
-                                        gridPreset === "1x2"
-                                          ? "text-[10px] py-1"
-                                          : gridPreset === "2x2"
-                                          ? "text-[8.5px] py-0.5"
-                                          : "text-[7.5px] py-0.5"
-                                      }`}
-                                    >
-                                      {g.label}
-                                    </div>
-                                    <div
-                                      className={`flex items-center justify-center font-black text-slate-900 ${
-                                        gridPreset === "1x2"
-                                          ? "h-7 text-sm"
-                                          : gridPreset === "2x2"
-                                          ? "h-5 text-xs"
-                                          : "h-4 text-[10px]"
-                                      }`}
-                                    >
-                                      {g.val || "\u00A0"}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
+                            >
+                              {item.mcClean} • POT {item.potongan_ke}
+                            </span>
                           </div>
-                        </div>
 
-                        {/* Card Footer (Preview link only) */}
-                        <div className="border-t border-dashed border-slate-300 pt-1.5 flex items-center justify-end gap-1">
-                          <a
-                            href={item.trackPath}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-[#0070bc] hover:underline"
-                            title="Preview Halaman Scan"
+                          {/* Card Body */}
+                          <div
+                            className={`flex items-center py-1 flex-row ${isLargeCard
+                                ? "gap-5"
+                                : gridPreset === "2x2"
+                                  ? "gap-3.5"
+                                  : "gap-3"
+                              }`}
                           >
-                            <span>Preview</span>
-                            <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                            <div className="shrink-0 flex flex-col items-center gap-1.5">
+                              <div
+                                data-qr-key={item.key}
+                                className="p-1.5 border border-slate-200 rounded-lg bg-white"
+                              >
+                                <QRCodeSVG
+                                  value={item.qrTrackingUrl}
+                                  size={preset.previewQrSize}
+                                  level="M"
+                                  includeMargin={false}
+                                />
+                              </div>
+                              <div
+                                className={`w-full border-2 border-slate-900 overflow-hidden flex flex-col bg-white ${isLargeCard
+                                    ? "rounded-xl"
+                                    : "rounded-lg"
+                                  }`}
+                              >
+                                <div
+                                  className={`bg-slate-900 text-white text-center font-black uppercase tracking-widest leading-none ${isLargeCard
+                                      ? "text-[11px] py-1.5"
+                                      : gridPreset === "2x2"
+                                        ? "text-[9.5px] py-1"
+                                        : "text-[8px] py-0.5"
+                                    }`}
+                                >
+                                  GRADE
+                                </div>
+                                <div
+                                  className={`flex items-center justify-center font-black text-slate-900 ${isLargeCard
+                                      ? "h-12 text-3xl"
+                                      : gridPreset === "2x2"
+                                        ? "h-9 text-2xl"
+                                        : "h-8 text-lg"
+                                    }`}
+                                >
+                                  {item.gradeText || "\u00A0"}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div
+                              className={`flex-1 min-w-0 w-full ${isLargeCard
+                                  ? "space-y-1.5 text-xs sm:text-sm"
+                                  : gridPreset === "2x2"
+                                    ? "space-y-1 text-[10.5px]"
+                                    : "space-y-0.5 text-[9.5px]"
+                                }`}
+                            >
+                              {[
+                                { label: "Desain:", val: item.design_id },
+                                { label: "No. Order:", val: item.no_order_barang },
+                                { label: "Customer:", val: item.no_customer },
+                                { label: "Mesin / Potongan:", val: item.mcPotText },
+                                { label: "PCS / Roll:", val: item.pcsRollText },
+                                { label: item.isMeter ? "Jumlah Meter:" : "Jumlah Panel:", val: item.jumlahText },
+                                { label: "Berat Kain:", val: item.beratKainText },
+                                { label: "Tgl Potong:", val: item.tanggalPotongText },
+                              ].map((row) => (
+                                <div
+                                  key={row.label}
+                                  className={`flex items-baseline justify-between gap-1.5 border-b border-dotted border-slate-200 ${gridPreset === "2x3" ? "pb-0.5" : "pb-1"
+                                    }`}
+                                >
+                                  <span
+                                    className={`font-bold text-slate-500 shrink-0 ${gridPreset === "2x3"
+                                        ? "text-[8.5px]"
+                                        : gridPreset === "2x2"
+                                          ? "text-[9.5px]"
+                                          : "text-[11px]"
+                                      }`}
+                                  >
+                                    {row.label}
+                                  </span>
+                                  <span className="font-extrabold text-slate-900 text-right truncate">
+                                    {row.val || "\u00A0"}
+                                  </span>
+                                </div>
+                              ))}
+
+                              {!item.isMeter && (
+                                <div
+                                  className={`border border-slate-900 rounded-md overflow-hidden grid grid-cols-3 divide-x divide-slate-900 bg-white ${isLargeCard
+                                      ? "mt-2 border-2 rounded-lg"
+                                      : gridPreset === "2x2"
+                                        ? "mt-1.5 border-[1.5px]"
+                                        : "mt-1"
+                                    }`}
+                                >
+                                  {[
+                                    { label: "A", val: item.gradeAText },
+                                    { label: "B", val: item.gradeBText },
+                                    { label: "BS", val: item.gradeBsText },
+                                  ].map((g) => (
+                                    <div key={g.label} className="flex flex-col">
+                                      <div
+                                        className={`bg-slate-100 border-b border-slate-900 text-center font-black text-slate-800 leading-none ${isLargeCard
+                                            ? "text-[10px] py-1"
+                                            : gridPreset === "2x2"
+                                              ? "text-[8.5px] py-0.5"
+                                              : "text-[7.5px] py-0.5"
+                                          }`}
+                                      >
+                                        {g.label}
+                                      </div>
+                                      <div
+                                        className={`flex items-center justify-center font-black text-slate-900 ${isLargeCard
+                                            ? "h-7 text-sm"
+                                            : gridPreset === "2x2"
+                                              ? "h-5 text-xs"
+                                              : "h-4 text-[10px]"
+                                          }`}
+                                      >
+                                        {g.val || "\u00A0"}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Card Footer (Preview link only) */}
+                          <div className="border-t border-dashed border-slate-300 pt-1.5 flex items-center justify-end gap-1">
+                            <a
+                              href={item.trackPath}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-[#0070bc] hover:underline"
+                              title="Preview Halaman Scan"
+                            >
+                              <span>Preview</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               </div>
             </div>
@@ -1120,8 +1235,8 @@ export default function BatchA4BarcodeModal({
             <Printer className="w-4 h-4" />
             <span>
               {isPrinting
-                ? "Menyiapkan A4..."
-                : `Cetak ${pages.length} Lembar A4 (${preset.label})`}
+                ? `Menyiapkan ${preset.paperSize}...`
+                : `Cetak ${pages.length} Lembar ${preset.paperSize} (${preset.label})`}
             </span>
           </button>
         </div>

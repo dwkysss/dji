@@ -359,18 +359,26 @@ export default function LaporanPotongKainPage() {
       });
       if (totalQty === 0) totalQty = 300;
     } else {
-      // Panel: Panel BS Awal dan BS Akhir juga disertakan, cacat hanya dihitung berdasarkan BS saja (Grade B tidak termasuk)
+      // Panel: Panel BS (termasuk BS Awal & BS Akhir) tidak disertakan dalam perhitungan Grade Keseluruhan
       const validItems = (batch.items || []).filter((i: any) => {
         if (!i || i.isTotalRow) return false;
         const isDel = !!i.is_deleted || i.detail?.is_deleted || i.detail?.status_inspeksi === "Dihapus" || i.detail?.status_mending === "Dihapus" || (i.detail?.keterangan_cacat || "").includes("[DIHAPUS]");
-        return !isDel;
+        if (isDel) return false;
+        const isBsAwalAkhirRow = isBsAwalAkhir(i) || isBsAwalAkhir(i.detail);
+        const effGrade = String(
+          i.hasil_final || i.detail?.status_final_mending || i.hasil_mending || i.detail?.status_mending || ""
+        ).trim().toUpperCase();
+        if (effGrade === "BS" || isBsAwalAkhirRow) return false;
+        return true;
       });
       totalQty = validItems.length;
 
-      // Total Cacat diambil dari SETELAH INSPECT hanya yang BS (termasuk BS Awal & Akhir)
+      // Total Cacat untuk Grade Keseluruhan dihitung dari panel Grade B saja (BS tidak disertakan)
       validItems.forEach((i: any) => {
-        const isBsAwalAkhirRow = isBsAwalAkhir(i) || isBsAwalAkhir(i.detail);
-        if (i.hasil_mending === "BS" || isBsAwalAkhirRow) {
+        const effGrade = String(
+          i.hasil_final || i.detail?.status_final_mending || i.hasil_mending || i.detail?.status_mending || ""
+        ).trim().toUpperCase();
+        if (effGrade === "B" || effGrade === "GRADE B") {
           totalCacat += 1;
         }
       });
