@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { calculateOverallGradeData } from "@/lib/mending-grade-utils";
 
 export interface GoogleSheetConfigItem {
   id: string;
@@ -738,6 +739,25 @@ function formatPotongKainBatchToSheetRow(batch: any) {
   const pcsIndex = String(batch.pcs_index || firstItem.detail?.pcs_index || "1");
   const batchKey = `${potKe}_${pcsIndex}`;
 
+  const mcUpper = String(batch.nomor_mc || header.nomor_mc || "").trim().toUpperCase();
+  const isMeter =
+    String(header.panel_no || firstItem?.detail?.header?.panel_no || "").trim().toUpperCase() === "METERAN" ||
+    mcUpper === "R11" ||
+    mcUpper === "R12" ||
+    mcUpper === "R13" ||
+    mcUpper === "R16" ||
+    mcUpper.startsWith("T");
+
+  const totalMeterSum = isMeter
+    ? Number(batch.mending_grade_a || header.meter_akhir || header.total_produksi_meter || 0) || undefined
+    : undefined;
+
+  const gradeResult = calculateOverallGradeData(batch.items || [], isMeter, totalMeterSum);
+  const computedOverallGrade =
+    gradeResult.overallGrade && gradeResult.overallGrade !== "-"
+      ? gradeResult.overallGrade
+      : "-";
+
   return {
     batchId: batch.id,
     batchKey,
@@ -752,7 +772,7 @@ function formatPotongKainBatchToSheetRow(batch: any) {
     shift,
     potonganKe: potKe,
     pcsKe: pcsIndex,
-    grade: batch.final_grade_a > 0 ? "A" : (batch.final_grade_b > 0 ? "B" : "C"),
+    grade: computedOverallGrade,
     tglMending: batch.tanggal_mending || batch.tanggal_final || "",
     tglPengiriman: "",
     customer: header.no_customer || "",
