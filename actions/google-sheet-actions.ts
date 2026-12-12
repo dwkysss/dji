@@ -25,7 +25,7 @@ function notifySchedulerCacheInvalidation() {
   if (typeof globalThis !== "undefined" && typeof (globalThis as any).__dji_scheduler_cache_invalidate === "function") {
     try {
       (globalThis as any).__dji_scheduler_cache_invalidate();
-    } catch {}
+    } catch { }
   }
 }
 
@@ -208,6 +208,7 @@ export async function sendPayloadToGoogleSheet(
       body: JSON.stringify(payload),
       redirect: "follow",
       cache: "no-store",
+      signal: AbortSignal.timeout(45000),
     });
 
     const text = await res.text();
@@ -216,10 +217,10 @@ export async function sendPayloadToGoogleSheet(
       resJson = JSON.parse(text);
     } catch (_) {
       // Extract specific error message from Google Apps Script error page if present
-      const match = text.match(/max-width:600px">([\s\S]*?)<\/div>/i) || 
-                    text.match(/class="errorMessage"[^>]*>([\s\S]*?)<\/div>/i) ||
-                    text.match(/<title>(.*?)<\/title>/i);
-      
+      const match = text.match(/max-width:600px">([\s\S]*?)<\/div>/i) ||
+        text.match(/class="errorMessage"[^>]*>([\s\S]*?)<\/div>/i) ||
+        text.match(/<title>(.*?)<\/title>/i);
+
       if (match && match[1] && !match[1].includes("Google Drive") && !match[1].includes("Accounts")) {
         return {
           success: false,
@@ -400,7 +401,7 @@ export async function syncAllMonthlyMachines(
   }
 
   const monthNames = [
-    "", "Januari", "Februari", "Maret", "APRIL", "Mei", "Juni", 
+    "", "Januari", "Februari", "Maret", "APRIL", "Mei", "Juni",
     "Juli", "Agustus", "September", "Oktober", "November", "Desember"
   ];
   const targetSheetName = `${monthNames[targetMonth]} ${targetYear}`;
@@ -459,8 +460,8 @@ export async function syncAllMonthlyMachines(
                     item.waktu_mulai && item.waktu_selesai
                       ? ` (${item.waktu_mulai} - ${item.waktu_selesai})`
                       : item.waktu_mulai
-                      ? ` (${item.waktu_mulai})`
-                      : "";
+                        ? ` (${item.waktu_mulai})`
+                        : "";
                   return `[${item.kategori}] ${item.detail}${timeRange}`;
                 })
                 .join(" | ");
@@ -717,7 +718,7 @@ function formatPotongKainBatchToSheetRow(batch: any) {
         latestCutTs = t;
         latestCutDate = d;
       }
-    } catch {}
+    } catch { }
   });
   if (latestCutDate) {
     try {
@@ -730,7 +731,7 @@ function formatPotongKainBatchToSheetRow(batch: any) {
       const hh = parts.find((p) => p.type === "hour")?.value || "00";
       const mm = parts.find((p) => p.type === "minute")?.value || "00";
       jam = `${hh}:${mm}`;
-    } catch {}
+    } catch { }
   }
 
   const rawKet = batch.keterangan_mending || batch.keterangan_final || "";
@@ -825,9 +826,9 @@ export async function syncPotongKainToGoogleSheet(
     });
 
     if (filteredData.length === 0) {
-      return { 
-        success: false, 
-        error: `Tidak ada data potong kain ditemukan untuk mesin ${machine} pada tahun ${currentYear}.` 
+      return {
+        success: false,
+        error: `Tidak ada data potong kain ditemukan untuk mesin ${machine} pada tahun ${currentYear}.`
       };
     }
 
@@ -970,7 +971,7 @@ export async function markPotongKainSynced(
   try {
     if (!newKeys || newKeys.length === 0) return { success: true };
     const supabase = await createClient();
-    
+
     const currentRes = await getPotongKainSyncStatus(machine);
     const existingSet = new Set(currentRes.syncedKeys || []);
     newKeys.forEach((k) => existingSet.add(k));
@@ -1175,7 +1176,7 @@ export async function syncAllDailyInspectMending(): Promise<{
 }> {
   try {
     const { getDailyInspectMendingReport } = await import("@/actions/daily-inspect-mending-actions");
-    
+
     // Ambil data bulan ini untuk disinkronkan ke Google Sheet
     const today = new Date();
     const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split("T")[0];
@@ -1345,9 +1346,66 @@ export async function syncSingleDailyInspectMendingRowToGoogleSheet(params: {
   }
 }
 
+const REALTIME_RETRY_DELAYS_MS = [3000, 10000, 25000];
+
+function isPermanentSheetConfigError(errorMsg?: string): boolean {
+  if (!errorMsg) return false;
+  const lower = errorMsg.toLowerCase();
+  return (
+    lower.includes("belum diatur") ||
+    lower.includes("access denied") ||
+    lower.includes("who has access") ||
+    lower.includes("tidak ditemukan di spreadsheet")
+  );
+}
+
+async function runRealtimeSyncWithRetry(
+  label: string,
+  task: () => Promise<{ success: boolean; skipped?: boolean; error?: string }>
+): Promise<void> {
+  const maxAttempts = 1 + REALTIME_RETRY_DELAYS_MS.length;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await task();
+      if (res.success || res.skipped) {
+        return;
+      }
+      if (isPermanentSheetConfigError(res.error)) {
+        console.error(`[Realtime Sync] ${label} dibatalkan (error konfigurasi permanen): ${res.error}`);
+        return;
+      }
+      if (attempt < maxAttempts) {
+        const delayMs = REALTIME_RETRY_DELAYS_MS[attempt - 1];
+        console.warn(
+          `[Realtime Sync] ${label} gagal pada percobaan ${attempt}/${maxAttempts} (${res.error || "Unknown error"}). Coba ulang dalam ${delayMs / 1000}s...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      } else {
+        console.error(
+          `[Realtime Sync] ${label} gagal setelah ${maxAttempts}x percobaan: ${res.error || "Unknown error"}`
+        );
+      }
+    } catch (err: any) {
+      if (attempt < maxAttempts) {
+        const delayMs = REALTIME_RETRY_DELAYS_MS[attempt - 1];
+        console.warn(
+          `[Realtime Sync] ${label} exception pada percobaan ${attempt}/${maxAttempts} (${err?.message || err}). Coba ulang dalam ${delayMs / 1000}s...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      } else {
+        console.error(
+          `[Realtime Sync] ${label} exception final setelah ${maxAttempts}x percobaan:`,
+          err?.message || err
+        );
+      }
+    }
+  }
+}
+
 /**
  * Dispatcher non-blocking (fire-and-forget) yang dipanggil setelah simpan QC / Mending / Final Inspection.
  * Berjalan di background agar proses simpan operator/petugas tetap instan & tidak pernah gagal jika Google Sheets lambat.
+ * Dilengkapi auto-retry (maks 4x percobaan) untuk menahan gangguan sementara Google Apps Script / LockService / jaringan.
  */
 export async function triggerRealtimeSyncAfterInspection(params: {
   stage: "qc" | "mending" | "final";
@@ -1362,32 +1420,40 @@ export async function triggerRealtimeSyncAfterInspection(params: {
 
   setImmediate(() => {
     (async () => {
-      try {
-        // 1. Laporan Harian Inspect & Mending: selalu kirim/update di setiap tahap (QC, Mending, Final)
-        await syncSingleDailyInspectMendingRowToGoogleSheet({
-          machine: mc,
-          potonganKe: pot,
-          pcsIndex: params.pcsIndex,
-        });
-
-        // 2. Laporan Potong Kain: kirim saat Mending selesai, Final selesai, atau QC selesai pada mesin Tricote (awalan T)
-        if (params.stage === "mending" || params.stage === "final" || (params.stage === "qc" && params.isTricote)) {
-          await syncSinglePotongKainRowToGoogleSheet({
+      // 1. Laporan Harian Inspect & Mending: selalu kirim/update di setiap tahap (QC, Mending, Final)
+      await runRealtimeSyncWithRetry(
+        `Harian Inspect/Mending ${mc} Pot.${pot} (${params.stage})`,
+        () =>
+          syncSingleDailyInspectMendingRowToGoogleSheet({
             machine: mc,
             potonganKe: pot,
             pcsIndex: params.pcsIndex,
-            safeMode: true,
-          });
-        }
+          })
+      );
 
-        // 3. Auto-Archive PDF Laporan Hasil Produksi per potongan ke Google Drive di setiap tahap (QC, Mending, Final)
+      // 2. Laporan Potong Kain: kirim saat Mending selesai, Final selesai, atau QC selesai pada mesin Tricote (awalan T)
+      if (params.stage === "mending" || params.stage === "final" || (params.stage === "qc" && params.isTricote)) {
+        await runRealtimeSyncWithRetry(
+          `Potong Kain ${mc} Pot.${pot} (${params.stage})`,
+          () =>
+            syncSinglePotongKainRowToGoogleSheet({
+              machine: mc,
+              potonganKe: pot,
+              pcsIndex: params.pcsIndex,
+              safeMode: true,
+            })
+        );
+      }
+
+      // 3. Auto-Archive PDF Laporan Hasil Produksi per potongan ke Google Drive di setiap tahap (QC, Mending, Final)
+      try {
         const { triggerAutoArchivePdfToDrive } = await import("@/actions/drive-pdf-actions");
         await triggerAutoArchivePdfToDrive({
           nomorMc: mc,
           potonganKe: pot,
         });
       } catch (err: any) {
-        console.error(`[Realtime Sync] Unhandled background error (${params.stage} ${mc} Pot.${pot}):`, err?.message || err);
+        console.error(`[Realtime Sync] Error auto-archive PDF (${params.stage} ${mc} Pot.${pot}):`, err?.message || err);
       }
     })();
   });

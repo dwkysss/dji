@@ -16,7 +16,7 @@ const REDIRECT_REASONS: Record<string, { label: string; detail: string; color: s
   cookie_overflow: {
     label: "Cookie Terlalu Besar (Overflow)",
     detail:
-      "Header cookie melebihi 20KB. Cookie Supabase yang menumpuk sudah dibersihkan. Silakan login kembali.",
+      "Header cookie melebihi batas aman (6KB). Cookie Supabase yang menumpuk sudah dibersihkan otomatis. Silakan login kembali.",
     color: "rose",
   },
   default: {

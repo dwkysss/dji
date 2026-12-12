@@ -37,11 +37,14 @@ export async function updateSession(request: NextRequest) {
   // berkesempatan menolak. Jika sudah > 20KB, paksa bersihkan cookie Supabase
   // dan arahkan ulang ke /login untuk sesi baru yang bersih.
   // ─────────────────────────────────────────────────────────────────────────
-  const COOKIE_SIZE_LIMIT_BYTES = 20 * 1024; // 20KB — batas aman sebelum 431
+  // Batas aman 6KB (di bawah batas buffer header default Nginx 8KB / 4x8KB)
+  // agar Next.js selalu sempat membersihkan cookie sebelum Nginx menolak dengan 400/431.
+  const COOKIE_SIZE_LIMIT_BYTES = 6 * 1024; // 6KB
   const rawCookieHeader = request.headers.get("cookie") || "";
   const cookieSizeBytes = new TextEncoder().encode(rawCookieHeader).length;
 
   if (cookieSizeBytes > COOKIE_SIZE_LIMIT_BYTES) {
+    const isHttps = request.nextUrl.protocol === "https:" || request.headers.get("x-forwarded-proto") === "https";
     if (!isPublicPath) {
       // Cookie sudah terlalu besar — bersihkan semua sb-* dan redirect ke login
       const loginUrl = request.nextUrl.clone();
@@ -58,7 +61,7 @@ export async function updateSession(request: NextRequest) {
             maxAge: 0,
             path: "/",
             sameSite: "lax",
-            secure: true,
+            secure: isHttps,
           });
         }
       });
@@ -73,7 +76,7 @@ export async function updateSession(request: NextRequest) {
             maxAge: 0,
             path: "/",
             sameSite: "lax",
-            secure: true,
+            secure: isHttps,
           });
         }
       });
