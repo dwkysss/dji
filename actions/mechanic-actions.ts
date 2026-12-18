@@ -1,7 +1,7 @@
 "use server";
 
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { getShiftDate, parseAsWibDate, getJakartaDateTimeString } from "@/lib/shift-utils";
+import { getShiftDate, parseAsWibDate, getJakartaDateTimeString, getShiftBoundarySegments } from "@/lib/shift-utils";
 
 export interface MachineBlockHandoffLog {
   id: string;
@@ -12,6 +12,29 @@ export interface MachineBlockHandoffLog {
   dateStr: string;
   dateIso: string;
   notes: string;
+}
+
+export interface MachineBlockShiftActivity {
+  id: string;
+  kategori: string;
+  detail: string;
+  /** Epoch ms mulai kegiatan di dalam shift ini (kegiatan pertama otomatis mengikuti awal segmen shift) */
+  startTimeMs: number;
+  /** Epoch ms saat kegiatan ini pertama kali dilaporkan/disimpan (menjadi default jam mulai kegiatan berikutnya) */
+  reportedAtMs?: number;
+}
+
+export interface MachineBlockShiftReport {
+  shiftDate: string;
+  shiftGroup: "A" | "B" | "C";
+  shiftName: string;
+  operatorId?: string;
+  operatorName: string;
+  kategori: string;
+  detail: string;
+  /** Jika dalam 1 shift ada > 1 kegiatan/kode, simpan timeline kegiatannya di sini */
+  activities?: MachineBlockShiftActivity[];
+  updatedAt: number;
 }
 
 export interface ActiveMachineBlockData {
@@ -27,6 +50,7 @@ export interface ActiveMachineBlockData {
   isAutoBlocked: boolean;
   lastHeartbeatHour: number;
   handoffLogs: MachineBlockHandoffLog[];
+  shiftReports?: Record<string, MachineBlockShiftReport>;
 }
 
 function parseDowntimeEventsArray(raw: any): any[] {
@@ -95,6 +119,10 @@ function buildActiveBlockFromRow(row: any, dt: any): ActiveMachineBlockData {
     isAutoBlocked: Boolean(dt.isAutoBlocked),
     lastHeartbeatHour: typeof dt.lastHeartbeatHour === "number" ? dt.lastHeartbeatHour : 0,
     handoffLogs: Array.isArray(dt.handoffLogs) ? dt.handoffLogs : [],
+    shiftReports:
+      dt.shiftReports && typeof dt.shiftReports === "object" && !Array.isArray(dt.shiftReports)
+        ? dt.shiftReports
+        : {},
   };
 }
 
@@ -533,6 +561,749 @@ export async function cancelMechanicDowntime(headerId?: string, nomorMc?: string
     return { success: true, deletedIds: Array.from(targetIds) };
   } catch (error: any) {
     console.error("Exception in cancelMechanicDowntime:", error);
+    return { success: false, error: error.message || "Unknown error" };
+  }
+}
+
+function normalizeShiftGroupCode(raw?: string | number | null, fallback: "A" | "B" | "C" = "A"): "A" | "B" | "C" {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const s = String(raw).toUpperCase().trim();
+  if (s === "2" || s.includes("B")) return "B";
+  if (s === "3" || s.includes("C")) return "C";
+  if (s === "1" || s.includes("A")) return "A";
+  return fallback;
+}
+
+function mergeShiftReports(
+  existing?: Record<string, MachineBlockShiftReport> | null,
+  incoming?: Record<string, MachineBlockShiftReport> | null
+): Record<string, MachineBlockShiftReport> {
+  const merged: Record<string, MachineBlockShiftReport> = { ...(existing || {}) };
+  if (incoming && typeof incoming === "object") {
+    for (const [key, val] of Object.entries(incoming)) {
+      if (!val) continue;
+      const prev = merged[key];
+      if (!prev || (val.updatedAt || 0) >= (prev.updatedAt || 0)) {
+        merged[key] = val;
+      }
+    }
+  }
+  return merged;
+}
+
+function computeShiftActivitySplits(
+  activities: MachineBlockShiftActivity[] | undefined,
+  fallbackKat: string,
+  fallbackDet: string,
+  segStartMs: number,
+  segEndMs: number,
+  totalDurationSec: number
+): Array<{
+  id: string;
+  kategori: string;
+  detail: string;
+  startTimeMs: number;
+  endTimeMs: number;
+  durasiDetik: number;
+}> {
+  const valid = Array.isArray(activities)
+    ? activities.filter((a) => a && String(a.detail || "").trim() !== "")
+    : [];
+
+  if (valid.length <= 1) {
+    const first = valid[0];
+    return [
+      {
+        id: first?.id || `act-${segStartMs}`,
+        kategori: (first?.kategori || fallbackKat || "F").trim(),
+        detail: String(first?.detail || fallbackDet || "Mesin Mati / Dalam Perbaikan").trim(),
+        startTimeMs: segStartMs,
+        endTimeMs: segEndMs,
+        durasiDetik: Math.max(0, totalDurationSec),
+      },
+    ];
+  }
+
+  const sorted = [...valid].sort((a, b) => (a.startTimeMs || 0) - (b.startTimeMs || 0));
+  const n = sorted.length;
+  const starts: number[] = new Array(n);
+  starts[0] = segStartMs;
+
+  const minStepMs = 60_000; // minimal 1 menit per kegiatan
+  for (let i = 1; i < n; i++) {
+    const minAllowed = starts[i - 1] + minStepMs;
+    const maxAllowed = Math.max(minAllowed, segEndMs - minStepMs * (n - i));
+    const rawStart = Number(sorted[i].startTimeMs) || minAllowed;
+    starts[i] = Math.min(Math.max(rawStart, minAllowed), maxAllowed);
+  }
+
+  let allocated = 0;
+  return sorted.map((act, i) => {
+    const sMs = starts[i];
+    const eMs = i < n - 1 ? starts[i + 1] : segEndMs;
+    let durSec: number;
+    if (i < n - 1) {
+      durSec = Math.max(60, Math.round((eMs - sMs) / 1000));
+      // Pastikan masih menyisakan minimal 60 detik untuk kegiatan tersisa
+      const maxForThis = Math.max(60, totalDurationSec - allocated - 60 * (n - 1 - i));
+      durSec = Math.min(durSec, maxForThis);
+      allocated += durSec;
+    } else {
+      durSec = Math.max(60, totalDurationSec - allocated);
+    }
+
+    return {
+      id: act.id || `act-${i}-${sMs}`,
+      kategori: (act.kategori || fallbackKat || "D").trim(),
+      detail: String(act.detail || "").trim(),
+      startTimeMs: sMs,
+      endTimeMs: eMs,
+      durasiDetik: durSec,
+    };
+  });
+}
+
+function buildDeterministicSegmentHeaderId(blockId: string, shiftDate: string, shiftGroup: string): string {
+  const shortBlock = String(blockId || "blk")
+    .replace(/^block-/i, "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(-10);
+  const compactDate = String(shiftDate || "").replace(/-/g, "");
+  return `blk-${shortBlock}-${compactDate}-${shiftGroup.toUpperCase()}`;
+}
+
+/**
+ * Menyelaraskan seluruh segmen shift untuk blokir mesin aktif (per batas 07:10 / 15:10 / 23:10 WIB)
+ * mengikuti rotasi grup asli mesin (misal B -> C -> A), sehingga:
+ * - Setiap shift yang sudah lewat punya 1 baris rapi (<= 8 jam) di DB & Google Sheet (tidak pernah kosong atau > 44 jam).
+ * - Shift yang belum diisi operator ditandai "Belum Lapor" (tidak dipalsukan ke nama pelapor awal).
+ * - Baris draftHeaderId selalu menyimpan segmen shift berjalan saat ini (<= 8 jam) + master metadata block.
+ */
+export async function syncBlockShiftSegments(params: {
+  draftHeaderId: string;
+  blockId?: string;
+  nomorMc: string;
+  startTime: number;
+  endTime: number;
+  initialShiftGroup?: string;
+  initialReporter?: string;
+  designId?: string;
+  course?: string;
+  pick?: string;
+  rpm?: string | number;
+  potonganKe?: string;
+  isAutoBlocked?: boolean;
+  heartbeatHour?: number;
+  handoffLogs?: MachineBlockHandoffLog[];
+  shiftReports?: Record<string, MachineBlockShiftReport>;
+  finalize?: boolean;
+  currentShiftOverride?: {
+    operatorId?: string;
+    operatorName: string;
+    shiftGroup: "A" | "B" | "C";
+    problems: { kategori: string; details: string[]; pcsKe?: string }[];
+    notes?: string;
+    preserveChecklist?: boolean;
+  };
+}): Promise<{
+  success: boolean;
+  alreadyClosed?: boolean;
+  block?: ActiveMachineBlockData;
+  segmentCount?: number;
+  error?: string;
+}> {
+  try {
+    const db = await getDbClient();
+
+    const { data: existingRow } = await db
+      .from("production_headers")
+      .select(
+        "id, tgl, tanggal_jam, operator_id, group_id, design_id, course, pick, rpm, nomor_mc, potongan_ke, total_downtime_detik, downtime_events"
+      )
+      .eq("id", params.draftHeaderId)
+      .maybeSingle();
+
+    const existingEvents = parseDowntimeEventsArray(existingRow?.downtime_events);
+    const existingDraftEvt = existingEvents.find((e: any) => e && e.isDraft === true);
+
+    if (!existingRow || !existingDraftEvt) {
+      return {
+        success: false,
+        alreadyClosed: true,
+        error: "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.",
+      };
+    }
+
+    const blockId = existingDraftEvt.blockId || params.blockId || `block-${params.startTime}`;
+    const startTime =
+      typeof existingDraftEvt.startTime === "number" && existingDraftEvt.startTime > 0
+        ? existingDraftEvt.startTime
+        : params.startTime;
+    const endTime = Math.max(startTime + 1000, params.endTime || Date.now());
+    const initialGroup = normalizeShiftGroupCode(
+      existingDraftEvt.shift || params.initialShiftGroup || existingRow.group_id,
+      "A"
+    );
+    const initialReporter = existingDraftEvt.initialReporter || params.initialReporter || "Operator";
+    const isAutoBlocked = Boolean(existingDraftEvt.isAutoBlocked ?? params.isAutoBlocked);
+    const heartbeatHour = Math.max(
+      typeof existingDraftEvt.lastHeartbeatHour === "number" ? existingDraftEvt.lastHeartbeatHour : 0,
+      typeof params.heartbeatHour === "number" ? params.heartbeatHour : 0
+    );
+
+    const mergedLogs = mergeHandoffLogs(
+      Array.isArray(existingDraftEvt.handoffLogs) ? existingDraftEvt.handoffLogs : [],
+      Array.isArray(params.handoffLogs) ? params.handoffLogs : []
+    );
+    const mergedReports = mergeShiftReports(existingDraftEvt.shiftReports, params.shiftReports);
+
+    // Resolve machine specs once
+    let resolvedDesignId = (params.designId || existingRow.design_id || "").trim();
+    let resolvedCourse = (params.course || existingRow.course || "").trim();
+    let resolvedPick = (params.pick || existingRow.pick || "").trim();
+    let resolvedRpm: number | null =
+      params.rpm !== undefined && params.rpm !== null && String(params.rpm).trim() !== ""
+        ? parseInt(String(params.rpm), 10)
+        : existingRow.rpm
+          ? Number(existingRow.rpm)
+          : null;
+    if (resolvedRpm !== null && isNaN(resolvedRpm)) resolvedRpm = null;
+
+    if (params.nomorMc && (!resolvedDesignId || (!resolvedCourse && !resolvedPick) || !resolvedRpm)) {
+      const { data: latestSpec } = await db
+        .from("production_headers")
+        .select("design_id, course, pick, rpm")
+        .eq("nomor_mc", params.nomorMc)
+        .not("design_id", "is", null)
+        .order("tanggal_jam", { ascending: false })
+        .limit(5);
+      if (latestSpec && latestSpec.length > 0) {
+        const best = latestSpec.find((r: any) => r.course || r.pick || r.rpm) || latestSpec[0];
+        if (!resolvedDesignId && best?.design_id) resolvedDesignId = String(best.design_id);
+        if (!resolvedCourse && best?.course) resolvedCourse = String(best.course);
+        if (!resolvedPick && best?.pick) resolvedPick = String(best.pick);
+        if (!resolvedRpm && best?.rpm) resolvedRpm = Number(best.rpm) || null;
+      }
+    }
+
+    const potonganKeNum =
+      params.potonganKe && !isNaN(parseInt(params.potonganKe, 10))
+        ? parseInt(params.potonganKe, 10)
+        : existingRow.potongan_ke ?? null;
+
+    const segments = getShiftBoundarySegments(startTime, endTime, initialGroup);
+    if (segments.length === 0) {
+      return { success: false, error: "Rentang waktu segmen tidak valid." };
+    }
+
+    const startDateObj = new Date(startTime);
+    const startTimeStr =
+      existingDraftEvt.startTimeStr ||
+      startDateObj.toLocaleTimeString("id-ID", {
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Asia/Jakarta",
+      });
+    const startDateStr =
+      existingDraftEvt.startDateStr ||
+      startDateObj.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta" });
+    const startDateIso = existingDraftEvt.dateIso || getShiftDate(startDateObj);
+
+    // 1. Upsert setiap segmen shift yang SUDAH SELESAI (0 .. segments.length - 2)
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i];
+      const segKey = `${seg.shiftDate}::${seg.shiftGroup}`;
+      const report = mergedReports[segKey];
+
+      const segHeaderId = buildDeterministicSegmentHeaderId(blockId, seg.shiftDate, seg.shiftGroup);
+      const segGroupIdNum = resolveGroupIdNum(seg.shiftGroup);
+
+      const isFilled = Boolean(report && report.operatorName && report.detail);
+      const opName = isFilled
+        ? report.operatorName
+        : i === 0
+          ? initialReporter
+          : "Belum Lapor";
+      const opIdNum =
+        isFilled && report.operatorId && !isNaN(parseInt(report.operatorId, 10))
+          ? parseInt(report.operatorId, 10)
+          : null;
+      const kat = isFilled ? report.kategori || "D" : "F";
+      const det = isFilled
+        ? report.detail
+        : i === 0
+          ? "Mesin Mati / Dalam Perbaikan (Menunggu Konfirmasi)"
+          : "Mesin Mati / Dalam Perbaikan (Belum Lapor Operator)";
+
+      const segSplits = computeShiftActivitySplits(
+        isFilled ? report?.activities : undefined,
+        kat,
+        det,
+        seg.startTime,
+        seg.endTime,
+        seg.durationSec
+      );
+      const segProblems = segSplits.map((sp) => ({
+        kategori: sp.kategori,
+        details: [sp.detail],
+        pcsKe: "Semua",
+      }));
+
+      const segEvent = {
+        id: `seg-${segHeaderId}`,
+        blockId,
+        durasiDetik: seg.durationSec,
+        pcsKe: "Semua",
+        dikerjakanOleh: `Perbaikan Khusus (${opName})`,
+        kategori: segSplits[0]?.kategori || kat,
+        detail: segSplits.map((sp) => (segSplits.length > 1 ? `[${sp.kategori}] ${sp.detail}` : sp.detail)).join(" ; "),
+        problems: segProblems,
+        activities: segSplits,
+        shift: seg.shiftGroup,
+        notes: isFilled
+          ? `Laporan Shift ${seg.shiftGroup} oleh ${opName}`
+          : `Auto-Split Shift ${seg.shiftGroup} (Menunggu konfirmasi operator/admin)`,
+        isResolved: true,
+        isDraft: false,
+        needsAdminReview: !isFilled,
+      };
+
+      const headerPayload: Record<string, any> = {
+        id: segHeaderId,
+        tgl: seg.shiftDate,
+        tanggal_jam: getJakartaDateTimeString(new Date(seg.startTime)),
+        operator_id: opIdNum,
+        group_id: segGroupIdNum,
+        pic: opName,
+        design_id: resolvedDesignId || null,
+        course: resolvedCourse || null,
+        pick: resolvedPick || null,
+        rpm: resolvedRpm,
+        nomor_mc: params.nomorMc,
+        potongan_ke: potonganKeNum,
+        panel_no: "Downtime Mekanik (Direct)",
+        pcs: 0,
+        total_downtime_detik: seg.durationSec,
+        downtime_events: JSON.stringify([segEvent]),
+      };
+
+      const { error: upsertErr } = await db
+        .from("production_headers")
+        .upsert(headerPayload, { onConflict: "id" });
+      if (upsertErr) {
+        console.error(`Error upserting shift segment ${segHeaderId}:`, upsertErr);
+        continue;
+      }
+
+      await db.from("downtime_records").delete().eq("header_id", segHeaderId);
+      await db.from("downtime_records").insert(
+        segSplits.map((sp) => ({
+          header_id: segHeaderId,
+          kategori: sp.kategori,
+          detail: sp.detail,
+          durasi_detik: sp.durasiDetik,
+          blok: null,
+          dikerjakan_oleh: `Perbaikan Khusus (${opName})`,
+        }))
+      );
+    }
+
+    // 2. Update segmen TERAKHIR (shift berjalan saat ini) pada draftHeaderId
+    const lastSeg = segments[segments.length - 1];
+    const lastKey = `${lastSeg.shiftDate}::${lastSeg.shiftGroup}`;
+    const lastReport = mergedReports[lastKey];
+    const finalize = Boolean(params.finalize);
+    const override = params.currentShiftOverride;
+
+    const finalGroup: "A" | "B" | "C" =
+      finalize && override?.shiftGroup ? override.shiftGroup : lastSeg.shiftGroup;
+    const lastGroupIdNum = resolveGroupIdNum(finalGroup);
+
+    let lastOpName = "Belum Lapor";
+    let lastOpIdNum: number | null = null;
+    let lastProblems: { kategori: string; details: string[]; pcsKe?: string }[] = [];
+    let lastNotes = "";
+
+    if (finalize && override?.preserveChecklist && lastReport && lastReport.operatorName && lastReport.detail) {
+      lastOpName = override.operatorName || lastReport.operatorName;
+      const effectiveOpIdStr = override.operatorId || lastReport.operatorId;
+      lastOpIdNum =
+        effectiveOpIdStr && !isNaN(parseInt(effectiveOpIdStr, 10))
+          ? parseInt(effectiveOpIdStr, 10)
+          : null;
+      const repActs = Array.isArray(lastReport.activities) ? lastReport.activities : [];
+      lastProblems =
+        repActs.length > 0
+          ? repActs.map((a) => ({
+              kategori: a.kategori || lastReport.kategori || "D",
+              details: [a.detail],
+              pcsKe: "Semua",
+            }))
+          : [{ kategori: lastReport.kategori || "D", details: [lastReport.detail], pcsKe: "Semua" }];
+      lastNotes = override.notes || `Selesai diperbaiki oleh ${lastOpName} pada Shift ${finalGroup}`;
+      mergedReports[`${lastSeg.shiftDate}::${finalGroup}`] = {
+        ...lastReport,
+        shiftDate: lastSeg.shiftDate,
+        shiftGroup: finalGroup,
+        shiftName: lastSeg.shiftName,
+        operatorId: effectiveOpIdStr || lastReport.operatorId,
+        operatorName: lastOpName,
+        updatedAt: Date.now(),
+      };
+    } else if (finalize && override) {
+      lastOpName = override.operatorName || initialReporter;
+      lastOpIdNum =
+        override.operatorId && !isNaN(parseInt(override.operatorId, 10))
+          ? parseInt(override.operatorId, 10)
+          : null;
+      lastProblems =
+        override.problems && override.problems.length > 0
+          ? override.problems
+          : [{ kategori: "D", details: ["Perbaikan Selesai"], pcsKe: "Semua" }];
+      lastNotes = override.notes || `Selesai diperbaiki oleh ${lastOpName} pada Shift ${finalGroup}`;
+      // Simpan juga ke mergedReports supaya konsisten
+      mergedReports[`${lastSeg.shiftDate}::${finalGroup}`] = {
+        shiftDate: lastSeg.shiftDate,
+        shiftGroup: finalGroup,
+        shiftName: lastSeg.shiftName,
+        operatorId: override.operatorId,
+        operatorName: lastOpName,
+        kategori: lastProblems[0]?.kategori || "D",
+        detail: lastProblems
+          .map((p) => (Array.isArray(p.details) ? p.details.join(", ") : String(p.details || "")))
+          .filter(Boolean)
+          .join(" | "),
+        updatedAt: Date.now(),
+      };
+    } else if (lastReport && lastReport.operatorName && lastReport.detail) {
+      lastOpName = lastReport.operatorName;
+      lastOpIdNum =
+        lastReport.operatorId && !isNaN(parseInt(lastReport.operatorId, 10))
+          ? parseInt(lastReport.operatorId, 10)
+          : null;
+      lastProblems = [{ kategori: lastReport.kategori || "D", details: [lastReport.detail], pcsKe: "Semua" }];
+      lastNotes = `Laporan Shift ${finalGroup} oleh ${lastOpName} (Perbaikan berjalan)`;
+    } else if (segments.length === 1) {
+      lastOpName = initialReporter;
+      lastOpIdNum = existingRow.operator_id ?? null;
+      lastProblems = [
+        {
+          kategori: "F",
+          details: ["Mesin Mati / Dalam Perbaikan (Menunggu Konfirmasi)"],
+          pcsKe: "Semua",
+        },
+      ];
+      lastNotes = `Mesin mati pada Shift ${finalGroup} (Menunggu konfirmasi)`;
+    } else {
+      lastOpName = "Belum Lapor";
+      lastOpIdNum = null;
+      lastProblems = [
+        {
+          kategori: "F",
+          details: ["Mesin Mati / Dalam Perbaikan (Belum Lapor Operator)"],
+          pcsKe: "Semua",
+        },
+      ];
+      lastNotes = `Mesin masih mati pada Shift ${finalGroup} (Belum lapor operator)`;
+    }
+
+    const primaryKat = lastProblems[0]?.kategori || "F";
+    const primaryDet =
+      lastProblems[0]?.details && lastProblems[0].details.length > 0
+        ? lastProblems[0].details.join(", ")
+        : "Mesin Mati / Dalam Perbaikan";
+
+    const useLastActivities =
+      !finalize &&
+      lastReport?.activities &&
+      lastReport.activities.length > 1;
+    const lastSplits = useLastActivities
+      ? computeShiftActivitySplits(
+          lastReport.activities,
+          primaryKat,
+          primaryDet,
+          lastSeg.startTime,
+          lastSeg.endTime,
+          lastSeg.durationSec
+        )
+      : finalize && lastReport?.activities && lastReport.activities.length > 1
+        ? computeShiftActivitySplits(
+            lastReport.activities,
+            primaryKat,
+            primaryDet,
+            lastSeg.startTime,
+            lastSeg.endTime,
+            lastSeg.durationSec
+          )
+        : null;
+
+    const effectiveLastProblems = lastSplits
+      ? lastSplits.map((sp) => ({ kategori: sp.kategori, details: [sp.detail], pcsKe: "Semua" }))
+      : lastProblems;
+
+    const masterEvent = {
+      id: finalize ? `final-${params.draftHeaderId}` : `auto-draft-${startTime}`,
+      blockId,
+      startTime,
+      startTimeStr,
+      startDateStr,
+      dateIso: startDateIso,
+      initialReporter,
+      durasiDetik: lastSeg.durationSec,
+      pcsKe: "Semua",
+      dikerjakanOleh: `Perbaikan Khusus (${lastOpName})`,
+      kategori: effectiveLastProblems[0]?.kategori || primaryKat,
+      detail: lastSplits
+        ? lastSplits.map((sp) => `[${sp.kategori}] ${sp.detail}`).join(" ; ")
+        : primaryDet,
+      problems: effectiveLastProblems,
+      ...(lastSplits ? { activities: lastSplits } : {}),
+      shift: initialGroup,
+      activeSegmentShift: finalGroup,
+      notes: lastNotes,
+      isAutoBlocked,
+      isDraft: !finalize,
+      isResolved: finalize,
+      lastHeartbeatHour: heartbeatHour,
+      handoffLogs: mergedLogs,
+      shiftReports: mergedReports,
+    };
+
+    const draftUpdatePayload: Record<string, any> = {
+      tgl: lastSeg.shiftDate,
+      tanggal_jam: getJakartaDateTimeString(new Date(lastSeg.startTime)),
+      total_downtime_detik: lastSeg.durationSec,
+      group_id: lastGroupIdNum,
+      operator_id: lastOpIdNum,
+      pic: lastOpName,
+      downtime_events: JSON.stringify([masterEvent]),
+    };
+    if (resolvedDesignId) draftUpdatePayload.design_id = resolvedDesignId;
+    if (resolvedCourse) draftUpdatePayload.course = resolvedCourse;
+    if (resolvedPick) draftUpdatePayload.pick = resolvedPick;
+    if (resolvedRpm !== null) draftUpdatePayload.rpm = resolvedRpm;
+
+    const { error: updDraftErr } = await db
+      .from("production_headers")
+      .update(draftUpdatePayload)
+      .eq("id", params.draftHeaderId);
+    if (updDraftErr) {
+      return { success: false, error: updDraftErr.message };
+    }
+
+    await db.from("downtime_records").delete().eq("header_id", params.draftHeaderId);
+    const lastDtRows = lastSplits
+      ? lastSplits.map((sp) => ({
+          header_id: params.draftHeaderId,
+          kategori: sp.kategori,
+          detail: sp.detail,
+          durasi_detik: sp.durasiDetik,
+          blok: null,
+          dikerjakan_oleh: `Perbaikan Khusus (${lastOpName})`,
+        }))
+      : lastProblems.map((p) => ({
+          header_id: params.draftHeaderId,
+          kategori: p.kategori || "F",
+          detail: Array.isArray(p.details) ? p.details.join(", ") : String(p.details || ""),
+          durasi_detik: lastSeg.durationSec,
+          blok: null,
+          dikerjakan_oleh: `Perbaikan Khusus (${lastOpName})`,
+        }));
+    if (lastDtRows.length > 0) {
+      await db.from("downtime_records").insert(lastDtRows);
+    }
+
+    return {
+      success: true,
+      segmentCount: segments.length,
+      block: {
+        id: blockId,
+        draftHeaderId: params.draftHeaderId,
+        nomorMc: params.nomorMc,
+        startTime,
+        startTimeStr,
+        startDateStr,
+        dateIso: startDateIso,
+        initialReporter,
+        shift: initialGroup,
+        isAutoBlocked,
+        lastHeartbeatHour: heartbeatHour,
+        handoffLogs: mergedLogs,
+        shiftReports: mergedReports,
+      },
+    };
+  } catch (error: any) {
+    console.error("Exception in syncBlockShiftSegments:", error);
+    return { success: false, error: error.message || "Unknown error" };
+  }
+}
+
+/**
+ * Menyimpan laporan self-report untuk 1 slot shift tertentu dari Checklist Shift di tablet,
+ * lalu langsung memperbarui baris shift tersebut di DB.
+ */
+export async function saveBlockShiftReport(params: {
+  draftHeaderId: string;
+  blockId?: string;
+  nomorMc: string;
+  startTime: number;
+  initialShiftGroup?: string;
+  initialReporter?: string;
+  designId?: string;
+  course?: string;
+  pick?: string;
+  rpm?: string | number;
+  potonganKe?: string;
+  isAutoBlocked?: boolean;
+  heartbeatHour?: number;
+  handoffLogs?: MachineBlockHandoffLog[];
+  report: MachineBlockShiftReport;
+}) {
+  const key = `${params.report.shiftDate}::${params.report.shiftGroup}`;
+  return syncBlockShiftSegments({
+    draftHeaderId: params.draftHeaderId,
+    blockId: params.blockId,
+    nomorMc: params.nomorMc,
+    startTime: params.startTime,
+    endTime: Date.now(),
+    initialShiftGroup: params.initialShiftGroup,
+    initialReporter: params.initialReporter,
+    designId: params.designId,
+    course: params.course,
+    pick: params.pick,
+    rpm: params.rpm,
+    potonganKe: params.potonganKe,
+    isAutoBlocked: params.isAutoBlocked,
+    heartbeatHour: params.heartbeatHour,
+    handoffLogs: params.handoffLogs,
+    shiftReports: { [key]: { ...params.report, updatedAt: Date.now() } },
+    finalize: false,
+  });
+}
+
+/**
+ * Aksi Admin (dari halaman Laporan Bulanan Mesin) untuk mengedit Operator, Grup,
+ * Kategori, & Detail pada baris Downtime Mekanik / Mesin Mati (termasuk baris "Belum Lapor"),
+ * sekaligus opsi sinkron ulang 1 tanggal tersebut ke Google Sheet.
+ */
+export async function updateMechanicDowntimeEntry(params: {
+  headerId: string;
+  operatorId?: string | number | null;
+  operatorName: string;
+  groupName: "A" | "B" | "C";
+  kategori: string;
+  detail: string;
+  syncToSheet?: boolean;
+}): Promise<{ success: boolean; syncMessage?: string; error?: string }> {
+  try {
+    if (!params.headerId) return { success: false, error: "Header ID tidak ditemukan." };
+    const db = await getDbClient();
+
+    const { data: hdr, error: fetchErr } = await db
+      .from("production_headers")
+      .select("id, nomor_mc, tgl, tanggal_jam, total_downtime_detik, downtime_events")
+      .eq("id", params.headerId)
+      .maybeSingle();
+
+    if (fetchErr || !hdr) {
+      return { success: false, error: fetchErr?.message || "Data downtime tidak ditemukan." };
+    }
+
+    const opName = String(params.operatorName || "").trim() || "Belum Lapor";
+    const opIdNum =
+      params.operatorId !== undefined && params.operatorId !== null && String(params.operatorId).trim() !== ""
+        ? parseInt(String(params.operatorId), 10)
+        : null;
+    const validOpId = opIdNum !== null && !isNaN(opIdNum) ? opIdNum : null;
+    const groupIdNum = resolveGroupIdNum(params.groupName) || 1;
+    const kat = String(params.kategori || "D").trim().toUpperCase();
+    const det = String(params.detail || "").trim();
+    if (!det) return { success: false, error: "Detail keterangan tidak boleh kosong." };
+
+    const events = parseDowntimeEventsArray(hdr.downtime_events);
+    if (events.length > 0) {
+      events[0] = {
+        ...events[0],
+        dikerjakanOleh: `Perbaikan Khusus (${opName})`,
+        shift: params.groupName,
+        kategori: kat,
+        detail: det,
+        problems: [{ kategori: kat, details: [det], pcsKe: "Semua" }],
+        needsAdminReview: false,
+      };
+    } else {
+      events.push({
+        id: `admin-edit-${Date.now()}`,
+        durasiDetik: hdr.total_downtime_detik || 0,
+        pcsKe: "Semua",
+        dikerjakanOleh: `Perbaikan Khusus (${opName})`,
+        kategori: kat,
+        detail: det,
+        problems: [{ kategori: kat, details: [det], pcsKe: "Semua" }],
+        shift: params.groupName,
+        isResolved: true,
+        isDraft: false,
+      });
+    }
+
+    const { error: updErr } = await db
+      .from("production_headers")
+      .update({
+        operator_id: validOpId,
+        group_id: groupIdNum,
+        pic: opName,
+        downtime_events: JSON.stringify(events),
+      })
+      .eq("id", params.headerId);
+
+    if (updErr) {
+      return { success: false, error: updErr.message };
+    }
+
+    await db.from("downtime_records").delete().eq("header_id", params.headerId);
+    const { error: insErr } = await db.from("downtime_records").insert({
+      header_id: params.headerId,
+      kategori: kat,
+      detail: det,
+      durasi_detik: hdr.total_downtime_detik || 0,
+      blok: null,
+      dikerjakan_oleh: `Perbaikan Khusus (${opName})`,
+    });
+
+    if (insErr) {
+      return { success: false, error: insErr.message };
+    }
+
+    let syncMessage: string | undefined;
+    if (params.syncToSheet && hdr.nomor_mc && (hdr.tanggal_jam || hdr.tgl)) {
+      try {
+        const opDateStr = getShiftDate(hdr.tanggal_jam || hdr.tgl);
+        const [yStr, mStr, dStr] = opDateStr.split("-");
+        const yearNum = parseInt(yStr, 10);
+        const monthNum = parseInt(mStr, 10);
+        const dayNum = parseInt(dStr, 10);
+        if (!isNaN(yearNum) && !isNaN(monthNum) && !isNaN(dayNum)) {
+          const { syncAllMonthlyMachines } = await import("@/actions/google-sheet-actions");
+          const sRes = await syncAllMonthlyMachines({
+            month: monthNum,
+            year: yearNum,
+            machines: [hdr.nomor_mc],
+            safeMode: false,
+            startDay: dayNum,
+            endDay: dayNum,
+          });
+          syncMessage = sRes.success
+            ? `Tersimpan & tersinkron ke Google Sheet (${hdr.nomor_mc} Tgl ${dayNum}).`
+            : `Tersimpan di DB, namun sync Sheet gagal: ${sRes.message}`;
+        }
+      } catch (syncErr: any) {
+        syncMessage = `Tersimpan di DB, namun sync Sheet error: ${syncErr?.message || syncErr}`;
+      }
+    }
+
+    return { success: true, syncMessage };
+  } catch (error: any) {
+    console.error("Exception in updateMechanicDowntimeEntry:", error);
     return { success: false, error: error.message || "Unknown error" };
   }
 }

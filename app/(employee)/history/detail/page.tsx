@@ -14,6 +14,12 @@ import { parseAsWibDate, getShiftName, getRemainingShiftSeconds, formatDurationS
 import PanelHistoryTable from "./components/PanelHistoryTable";
 import MeterHistoryTable from "./components/MeterHistoryTable";
 import PrintableProductionReport from "@/components/reports/PrintableProductionReport";
+import {
+  findLocalSimulatedBatch,
+  readFinalizedSimulatedBatches,
+  LOCAL_SIM_ACTIVE_KEY,
+  LOCAL_SIM_FINALIZED_KEY,
+} from "@/lib/local-sim-block";
 
 function HistoryDetailContent() {
   const router = useRouter();
@@ -37,6 +43,10 @@ function HistoryDetailContent() {
   );
 
   const handleDeleteSpecialDowntime = async (headerId: string, timeStr: string, pj: string) => {
+    if (detailData?.is_simulated_local) {
+      alert("Baris ini adalah data Simulasi Lokal. Gunakan tombol 'Hapus Laporan' di atas atau 'Hapus Simulasi' di halaman Riwayat.");
+      return;
+    }
     if (!isKepalaShiftOrAdmin) {
       alert("Hanya Kepala Shift atau Admin yang berhak menghapus Laporan Downtime Khusus.");
       return;
@@ -63,6 +73,22 @@ function HistoryDetailContent() {
 
   const handleDeleteWholeBatch = async () => {
     if (!detailData) return;
+    if (detailData.is_simulated_local) {
+      if (!window.confirm("Hapus data simulasi lokal ini dari preview browser?")) return;
+      try {
+        if (String(detailData.batch_id || "").startsWith("sim_active_")) {
+          localStorage.removeItem(LOCAL_SIM_ACTIVE_KEY);
+        } else {
+          const remaining = readFinalizedSimulatedBatches().filter(
+            (b: any) => b?.batch_id !== detailData.batch_id
+          );
+          localStorage.setItem(LOCAL_SIM_FINALIZED_KEY, JSON.stringify(remaining));
+        }
+      } catch {}
+      router.push("/history");
+      return;
+    }
+
     const isStop = Boolean(detailData.has_machine_stop || (detailData.total_panels === 0 && detailData.total_meter === 0));
     const potText = detailData.potongan_ke ? `Potongan Ke-${detailData.potongan_ke}` : `(Tanpa Nomor Potongan)`;
     const confirmMsg = isStop
@@ -141,6 +167,16 @@ function HistoryDetailContent() {
 
     setIsLoading(true);
     try {
+      // Cek data simulasi lokal terlebih dahulu jika batchId berawalan sim_
+      if (batchId?.startsWith("sim_")) {
+        const simBatch = findLocalSimulatedBatch(batchId, nomor_mc, cleanPotongan);
+        if (simBatch) {
+          setDetailData(simBatch);
+          setIsLoading(false);
+          return;
+        }
+      }
+
       const res = await searchEmployeeHistory({
         nomor_mc: nomor_mc,
         design_id: design_id || undefined,
@@ -176,7 +212,12 @@ function HistoryDetailContent() {
           setDetailData(res.data[0]);
         }
       } else {
-        setErrorMsg("Data tidak ditemukan.");
+        const fallbackSim = findLocalSimulatedBatch(batchId, nomor_mc, cleanPotongan);
+        if (fallbackSim) {
+          setDetailData(fallbackSim);
+        } else {
+          setErrorMsg("Data tidak ditemukan.");
+        }
       }
     } catch (err: any) {
       setErrorMsg("Terjadi kesalahan jaringan.");
@@ -403,6 +444,27 @@ function HistoryDetailContent() {
       </div>
 
 
+      {detailData.is_simulated_local && (
+        <div className="mb-4 px-4 py-2.5 rounded-2xl bg-violet-50 border border-violet-200 flex flex-wrap items-center justify-between gap-2 text-xs text-violet-900">
+          <div className="flex items-center gap-2 font-bold">
+            <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-black uppercase">
+              Simulasi Lokal
+            </span>
+            <span>
+              {detailData.is_active_block
+                ? "Status: Masih Diblok (Aktif). Klik UNBLOCK MESIN di /input untuk melihat hasil finalisasi."
+                : "Status: Selesai (Hasil Unblock Simulasi) — Aman, hanya tersimpan di browser lokal."}
+            </span>
+          </div>
+          <Link
+            href="/input"
+            className="px-3 py-1 rounded-xl bg-white hover:bg-violet-100 border border-violet-300 text-violet-800 font-extrabold text-[11px]"
+          >
+            Kembali ke /input
+          </Link>
+        </div>
+      )}
+
       <CompactHeaderCard
         nomorMc={detailData.nomor_mc}
         shiftName={
@@ -494,14 +556,29 @@ function HistoryDetailContent() {
         </div>
       )}
 
-      {/* Card Detail Laporan Mesin Berhenti — Structured Enterprise Layout */}
-      {(detailData.has_machine_stop || (detailData.total_panels === 0 && detailData.total_meter === 0 && detailData.machine_stop_reason)) && (() => {
-        const stopPanels = (detailData.panels || []).filter(
+      {/* Card Detail Laporan Mesin Berhenti — hanya tampil jika ada laporan BERHENTI eksplisit atau belum ada section Downtime Khusus */}
+      {(() => {
+        const allPanels = detailData.panels || [];
+        const hasExplicitStopPanel = allPanels.some(
           (p: any) =>
             p.panel_no === "BERHENTI" ||
             (p.production_details && p.production_details.some((d: any) => d.indikator_stop))
         );
-        const refStopPanels = stopPanels.length > 0 ? stopPanels : (detailData.panels || []);
+        const hasMechanicPanels = allPanels.some(
+          (p: any) => p.panel_no === "Downtime Mekanik (Direct)"
+        );
+        const shouldShowStopCard =
+          (hasExplicitStopPanel || !hasMechanicPanels) &&
+          (detailData.has_machine_stop ||
+            (detailData.total_panels === 0 && detailData.total_meter === 0 && detailData.machine_stop_reason));
+        if (!shouldShowStopCard) return null;
+
+        const stopPanels = allPanels.filter(
+          (p: any) =>
+            p.panel_no === "BERHENTI" ||
+            (p.production_details && p.production_details.some((d: any) => d.indikator_stop))
+        );
+        const refStopPanels = stopPanels.length > 0 ? stopPanels : allPanels;
 
         const stopGroups = Array.from(
           new Set(
@@ -983,6 +1060,34 @@ function HistoryDetailContent() {
             }
           };
 
+          const CATEGORY_SHORT_LABELS: Record<string, string> = {
+            A: "Masalah Benang",
+            B: "Jarum & Rajutan",
+            C: "Setting & Desain",
+            D: "Ganti Benang / Bahan",
+            E: "Kelistrikan / Servo",
+            F: "Mekanik / Servis",
+            G: "Lainnya / Non-Teknis",
+          };
+
+          const formatTimeRange = (startIsoOrMs: string | number | undefined, durSec?: number, explicitEndMs?: number): string => {
+            const startStr =
+              typeof startIsoOrMs === "number"
+                ? formatWibTime(new Date(startIsoOrMs).toISOString())
+                : formatWibTime(startIsoOrMs);
+            if (!startStr || startStr === "-") return "-";
+            let endStr = "";
+            if (typeof explicitEndMs === "number" && explicitEndMs > 0) {
+              endStr = formatWibTime(new Date(explicitEndMs).toISOString());
+            } else if (typeof startIsoOrMs === "number" && durSec && durSec > 0) {
+              endStr = formatWibTime(new Date(startIsoOrMs + durSec * 1000).toISOString());
+            }
+            if (endStr && endStr !== "-" && endStr !== startStr) {
+              return `${startStr} – ${endStr}`;
+            }
+            return startStr;
+          };
+
           const renderSection = (sourcePanels: any[], title: string, subtitle: string, variant: "blue" | "amber") => {
             if (!sourcePanels || sourcePanels.length === 0) return null;
             const rows: any[] = [];
@@ -991,12 +1096,41 @@ function HistoryDetailContent() {
               const dateStr = formatWibDate(rawDate);
               let dtEvents: any[] = [];
               try { dtEvents = typeof mp.downtime_events === 'string' ? JSON.parse(mp.downtime_events) : (mp.downtime_events || []); } catch (e) { }
-              const panelLabel = mp.panel_no ? `Panel ${mp.panel_no}` : "";
+              const panelLabel =
+                mp.panel_no && mp.panel_no !== "Downtime Mekanik (Direct)" && mp.panel_no !== "BERHENTI"
+                  ? `Panel ${mp.panel_no}`
+                  : "";
               if (dtEvents && dtEvents.length > 0) {
                 dtEvents.forEach((ev: any, idx: number) => {
                   const rawTime = ev.waktu || ev.timestamp || mp.tanggal_jam || mp.created_at;
-                  const timeStr = formatWibTime(rawTime);
-                  if (ev.problems && ev.problems.length > 0) {
+                  const evDurSec = Number(ev.durasiDetik || mp.total_downtime_detik || 0);
+                  const timeStr =
+                    typeof ev.startTime === "number" && ev.startTime > 0
+                      ? formatTimeRange(ev.startTime, evDurSec)
+                      : formatWibTime(rawTime);
+                  const pjName = cleanPenanggungJawab(ev.dikerjakanOleh || mp.pic || mp.operators?.nama_operator);
+                  const isUnfilled = Boolean(ev.isUnfilledShift) || pjName.toLowerCase().includes("belum lapor");
+
+                  if (Array.isArray(ev.activities) && ev.activities.length > 0) {
+                    ev.activities.forEach((act: any, aIdx: number) => {
+                      const actTimeStr = act.startTimeMs
+                        ? formatTimeRange(act.startTimeMs, act.durasiDetik, act.endTimeMs)
+                        : timeStr;
+                      rows.push({
+                        id: `${mp.id}-${idx}-act-${aIdx}`,
+                        headerId: mp.id,
+                        panelNo: panelLabel,
+                        timeStr: actTimeStr,
+                        dateStr,
+                        penanggungJawab: pjName,
+                        isUnfilled,
+                        shift: mp.grup || mp.groups?.nama_grup || ev.activeSegmentShift || ev.shift || "-",
+                        durasiDisplay: formatDurationNice(act.durasiDetik || 0),
+                        kategori: act.kategori || ev.kategori || "-",
+                        detailMasalah: act.detail || ev.detail || "-",
+                      });
+                    });
+                  } else if (ev.problems && ev.problems.length > 0) {
                     ev.problems.forEach((p: any, pIdx: number) => {
                       const detailText = (p.details && Array.isArray(p.details)) ? p.details.join(", ") : (p.details || ev.detail || "-");
                       const blokText = p.blok ? ` (Blok: ${p.blok})` : (ev.blok ? ` (Blok: ${ev.blok})` : "");
@@ -1006,9 +1140,10 @@ function HistoryDetailContent() {
                         panelNo: panelLabel,
                         timeStr,
                         dateStr,
-                        penanggungJawab: cleanPenanggungJawab(ev.dikerjakanOleh || mp.pic || mp.operators?.nama_operator),
-                        shift: ev.shift || mp.grup || mp.groups?.nama_grup || "-",
-                        durasiDisplay: formatDurationNice(ev.durasiDetik || mp.total_downtime_detik || 0),
+                        penanggungJawab: pjName,
+                        isUnfilled,
+                        shift: mp.grup || mp.groups?.nama_grup || ev.activeSegmentShift || ev.shift || "-",
+                        durasiDisplay: formatDurationNice(evDurSec),
                         kategori: p.kategori || ev.kategori || "-",
                         detailMasalah: `${detailText}${blokText}`,
                       });
@@ -1022,9 +1157,10 @@ function HistoryDetailContent() {
                       panelNo: panelLabel,
                       timeStr,
                       dateStr,
-                      penanggungJawab: cleanPenanggungJawab(ev.dikerjakanOleh || mp.pic || mp.operators?.nama_operator),
-                      shift: mp.grup || mp.groups?.nama_grup || ev.shift || "-",
-                      durasiDisplay: formatDurationNice(ev.durasiDetik || mp.total_downtime_detik || 0),
+                      penanggungJawab: pjName,
+                      isUnfilled,
+                      shift: mp.grup || mp.groups?.nama_grup || ev.activeSegmentShift || ev.shift || "-",
+                      durasiDisplay: formatDurationNice(evDurSec),
                       kategori: ev.kategori || "-",
                       detailMasalah: `${detailText}${blokText}`,
                     });
@@ -1098,6 +1234,24 @@ function HistoryDetailContent() {
 
             if (rows.length === 0) return null;
 
+            const totalSectionSeconds = sourcePanels.reduce((acc: number, mp: any) => {
+              const directSec = Number(mp.total_downtime_detik || 0);
+              if (directSec > 0) return acc + directSec;
+              let evts: any[] = [];
+              try {
+                evts = typeof mp.downtime_events === "string"
+                  ? JSON.parse(mp.downtime_events)
+                  : (mp.downtime_events || []);
+              } catch {}
+              if (Array.isArray(evts) && evts.length > 0) {
+                return acc + evts.reduce((s: number, e: any) => s + Number(e?.durasiDetik || e?.durasi_detik || 0), 0);
+              }
+              if (Array.isArray(mp.downtime_records) && mp.downtime_records.length > 0) {
+                return acc + mp.downtime_records.reduce((s: number, d: any) => s + Number(d?.durasi_detik || 0), 0);
+              }
+              return acc;
+            }, 0);
+
             const bgHeader = variant === "blue"
               ? "linear-gradient(135deg, #0a1628 0%, #0b3068 60%, #0070bc 100%)"
               : "linear-gradient(135deg, #451a03 0%, #9a3412 60%, #f59e0b 100%)";
@@ -1109,107 +1263,167 @@ function HistoryDetailContent() {
             return (
               <div className="mt-8 rounded-2xl overflow-hidden shadow-md border border-slate-200">
                 {/* Section Header */}
-                <div className="px-6 py-4 flex items-center gap-3" style={{ background: bgHeader }}>
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${iconBg}`}>
-                    <Wrench className="w-4.5 h-4.5 text-white" />
+                <div className="px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3" style={{ background: bgHeader }}>
+                  <div className="flex items-center gap-3">
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${iconBg}`}>
+                      <Wrench className="w-4.5 h-4.5 text-white" />
+                    </div>
+                    <div>
+                      <h3 className={`text-sm font-black tracking-tight ${titleColor}`}>
+                        {title}
+                      </h3>
+                      <p className={`text-[10px] font-semibold ${subtitleColor}`}>
+                        {subtitle}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className={`text-sm font-black tracking-tight ${titleColor}`}>
-                      {title}
-                    </h3>
-                    <p className={`text-[10px] font-semibold ${subtitleColor}`}>
-                      {subtitle}
-                    </p>
-                  </div>
-                  <div className="ml-auto bg-white/20 border border-white/30 rounded-full px-3 py-1 text-[10px] font-black text-white">
-                    {rows.length} laporan
+                  <div className="flex items-center gap-2 ml-auto flex-wrap">
+                    {totalSectionSeconds > 0 && (
+                      <div className="bg-white/20 border border-white/30 rounded-full px-3 py-1 text-[10.5px] font-black text-white inline-flex items-center gap-1.5 tabular-nums">
+                        <Clock className="w-3 h-3" />
+                        <span>Total Berhenti: {formatDurationNice(totalSectionSeconds)}</span>
+                      </div>
+                    )}
+                    <div className="bg-white/20 border border-white/30 rounded-full px-3 py-1 text-[10.5px] font-black text-white">
+                      {rows.length} laporan
+                    </div>
                   </div>
                 </div>
 
                 {/* Cards */}
-                <div className="bg-slate-50/60 divide-y divide-slate-100">
-                  {rows.map((row) => (
-                    <div key={row.id} className="px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-3 hover:bg-slate-50 transition-colors">
-                      {/* Time & Date */}
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
-                        <div className="flex flex-col">
-                          {row.dateStr && row.dateStr !== "-" && (
-                            <span className="text-[10px] font-bold text-slate-500 leading-tight">
-                              {row.dateStr}
-                            </span>
-                          )}
-                          <span className="text-xs font-black text-slate-800 font-mono leading-tight">
-                            {row.timeStr} WIB
-                          </span>
-                        </div>
-                      </div>
+                <div className="bg-white divide-y divide-slate-100">
+                  {rows.map((row) => {
+                    const katCode = String(row.kategori || "-").replace(/^Kategori\s+/i, "").trim().toUpperCase();
+                    const katShort = CATEGORY_SHORT_LABELS[katCode];
+                    const katBadgeLabel =
+                      row.kategori === "-"
+                        ? "Kendala"
+                        : katShort
+                        ? `Kode ${katCode} • ${katShort}`
+                        : row.kategori.startsWith("Kategori")
+                        ? row.kategori
+                        : `Kategori ${row.kategori}`;
 
-                      {/* Penanggung Jawab */}
-                      <div className="flex items-center gap-2 sm:w-48 shrink-0">
-                        <div className="w-7 h-7 rounded-full bg-slate-200 flex items-center justify-center text-xs font-bold text-slate-500 shrink-0">
-                          {row.penanggungJawab.charAt(0).toUpperCase()}
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-bold text-slate-700 leading-tight">{row.penanggungJawab}</span>
-                          <span className="text-[10px] text-slate-400">Penanggung Jawab</span>
-                        </div>
-                      </div>
-
-                      {/* Shift & Panel */}
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-black bg-[#0070bc] text-white tracking-wide">
-                          {row.shift}
-                        </span>
-                        {row.panelNo && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700">
-                            {row.panelNo}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Durasi & Kategori - Pushed to Right on Desktop */}
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:ml-auto gap-3 sm:gap-4 mt-2 sm:mt-0">
-                        <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border shrink-0 self-start sm:self-auto ${row.isMachineStop ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-red-50 text-red-600 border-red-100"}`}>
-                          <Clock className="w-3.5 h-3.5" />
-                          <span className="text-xs font-black">{row.durasiDisplay}</span>
-                          {row.isMachineStop && (
-                            <span className="text-[10px] font-bold text-rose-600 uppercase tracking-tight ml-0.5">(Mesin Berhenti)</span>
-                          )}
-                        </div>
-                        <div className="flex flex-col sm:items-end">
-                          <div className="flex items-center gap-1.5">
-                            <span className={`px-2 py-0.5 rounded-md border text-xs font-extrabold ${row.isMachineStop ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-sky-50 border-sky-200 text-sky-700"}`}>
-                              {row.kategori === "-" ? "Problem" : (row.kategori.startsWith("Kategori") ? row.kategori : `Kategori ${row.kategori}`)}
+                    return (
+                      <div
+                        key={row.id}
+                        className={`px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center gap-3 lg:gap-5 transition-colors ${
+                          row.isUnfilled ? "bg-amber-50/50 hover:bg-amber-50/80" : "hover:bg-slate-50/80"
+                        }`}
+                      >
+                        {/* 1. Waktu & Grup */}
+                        <div className="flex items-start gap-2.5 lg:w-52 shrink-0">
+                          <div className={`w-2 h-2 rounded-full shrink-0 mt-1.5 ${row.isUnfilled ? "bg-amber-500" : dotColor}`} />
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#0070bc] text-white text-[10px] font-black tracking-wide">
+                                Grup {row.shift}
+                              </span>
+                              {row.dateStr && row.dateStr !== "-" && (
+                                <span className="text-[11px] font-bold text-slate-500">
+                                  {row.dateStr}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-black text-slate-800 font-mono tabular-nums">
+                              {row.timeStr} WIB
                             </span>
                           </div>
-                          <span className="text-[11px] text-slate-700 font-medium mt-1 max-w-[200px] sm:text-right truncate">
-                            {row.detailMasalah}
-                          </span>
                         </div>
 
-                        {/* Tombol Hapus Khusus Kepala Shift / Admin */}
-                        {isKepalaShiftOrAdmin && row.headerId && (
-                          <button
-                            type="button"
-                            disabled={deletingHeaderId === row.headerId}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteSpecialDowntime(row.headerId, row.timeStr, row.penanggungJawab);
-                            }}
-                            className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-all cursor-pointer shrink-0 disabled:opacity-50 self-start sm:self-auto border border-rose-200/80 shadow-2xs"
-                            title="Hapus Laporan Downtime Khusus (Khusus Kepala Shift / Admin)"
+                        {/* 2. Penanggung Jawab */}
+                        <div className="flex items-center gap-2 lg:w-40 shrink-0">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                              row.isUnfilled
+                                ? "bg-amber-100 text-amber-700 border border-amber-300"
+                                : "bg-slate-100 text-slate-600 border border-slate-200"
+                            }`}
                           >
-                            {deletingHeaderId === row.headerId ? (
-                              <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
-                            ) : (
-                              <Trash2 className="w-4 h-4 text-rose-500 hover:scale-110 transition-transform" />
+                            {row.penanggungJawab.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="flex flex-col min-w-0">
+                            <span
+                              className={`text-xs font-bold leading-tight truncate ${
+                                row.isUnfilled ? "text-amber-700" : "text-slate-800"
+                              }`}
+                            >
+                              {row.penanggungJawab}
+                            </span>
+                            {row.isUnfilled && (
+                              <span className="text-[10px] font-semibold text-amber-600">
+                                Belum Lapor
+                              </span>
                             )}
-                          </button>
-                        )}
+                          </div>
+                        </div>
+
+                        {/* 3. Masalah / Kegiatan (Area Utama — Jelas & Rata Kiri) */}
+                        <div className="flex-1 min-w-0 flex flex-col items-start gap-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10.5px] font-extrabold ${
+                                row.isUnfilled
+                                  ? "bg-amber-100 border-amber-300 text-amber-800"
+                                  : row.isMachineStop
+                                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                  : "bg-sky-50 border-sky-200 text-[#0070bc]"
+                              }`}
+                            >
+                              {katBadgeLabel}
+                            </span>
+                            {row.panelNo && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                {row.panelNo}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs sm:text-[13px] text-slate-800 font-bold leading-snug break-words">
+                            {row.detailMasalah}
+                          </p>
+                        </div>
+
+                        {/* 4. Durasi & Tombol Hapus */}
+                        <div className="flex items-center justify-between lg:justify-end gap-2.5 shrink-0 pt-1 lg:pt-0">
+                          <div
+                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border shrink-0 ${
+                              row.isMachineStop
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : "bg-red-50 text-red-600 border-red-100"
+                            }`}
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span className="text-xs font-black tabular-nums">{row.durasiDisplay}</span>
+                            {row.isMachineStop && (
+                              <span className="text-[10px] font-bold text-rose-600 uppercase tracking-tight ml-0.5">
+                                (Mesin Berhenti)
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Tombol Hapus Khusus Kepala Shift / Admin */}
+                          {isKepalaShiftOrAdmin && row.headerId && (
+                            <button
+                              type="button"
+                              disabled={deletingHeaderId === row.headerId}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteSpecialDowntime(row.headerId, row.timeStr, row.penanggungJawab);
+                              }}
+                              className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-all cursor-pointer shrink-0 disabled:opacity-50 border border-rose-200/80 shadow-2xs"
+                              title="Hapus Laporan Downtime Khusus (Khusus Kepala Shift / Admin)"
+                            >
+                              {deletingHeaderId === row.headerId ? (
+                                <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
+                              ) : (
+                                <Trash2 className="w-4 h-4 text-rose-500 hover:scale-110 transition-transform" />
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             );

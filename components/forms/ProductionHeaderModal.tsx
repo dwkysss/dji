@@ -19,6 +19,7 @@ interface ProductionHeaderModalProps {
   onClearHeader: () => void;
   highlightPotonganKe?: boolean;
   highlightOperator?: boolean;
+  shiftPromptReason?: "akhir_shift" | "auto_shift" | null;
   pcsCount?: number;
   onChangePcsCount?: (count: number) => void;
 }
@@ -36,6 +37,7 @@ export default function ProductionHeaderModal({
   onClearHeader,
   highlightPotonganKe,
   highlightOperator,
+  shiftPromptReason,
   pcsCount,
   onChangePcsCount,
 }: ProductionHeaderModalProps) {
@@ -43,9 +45,42 @@ export default function ProductionHeaderModal({
   const [isLoadingRecent, setIsLoadingRecent] = useState(false);
   const [autoFillInfo, setAutoFillInfo] = useState<string | null>(null);
   const [recentPlans, setRecentPlans] = useState<any[]>([]);
+  const [operatorWarning, setOperatorWarning] = useState<string | null>(null);
   const lastLoadedMcRef = useRef<string>("");
+  const operatorWrapperRef = useRef<HTMLDivElement | null>(null);
 
   const currentNomorMc = watch("nomorMc");
+  const currentOperatorId = watch("operatorId");
+  const mustSelectOperator = Boolean(
+    (shiftPromptReason === "auto_shift" || highlightOperator) && !currentOperatorId
+  );
+
+  useEffect(() => {
+    if (currentOperatorId || !isOpen) {
+      setOperatorWarning(null);
+    }
+  }, [currentOperatorId, isOpen]);
+
+  // Jika user mengganti Grup Shift di modal dan operator sebelumnya bukan milik grup baru, kosongkan pilihan operator
+  useEffect(() => {
+    if (!isOpen || !setValue || operators.length === 0 || !currentOperatorId) return;
+    const isOperatorInActiveGroup = operators.some(
+      (op) => String(op.id) === String(currentOperatorId)
+    );
+    if (!isOperatorInActiveGroup) {
+      setValue("operatorId", "", { shouldDirty: true, shouldValidate: false });
+    }
+  }, [activeShiftName, isOpen, operators, currentOperatorId, setValue]);
+
+  const handleSafeClose = () => {
+    if (mustSelectOperator) {
+      setOperatorWarning(`Harap pilih Nama Operator (Grup ${activeShiftName}) terlebih dahulu.`);
+      operatorWrapperRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setOperatorWarning(null);
+    onClose();
+  };
 
   const applyMachineData = (data: any) => {
     if (!setValue || !data) return;
@@ -111,7 +146,7 @@ export default function ProductionHeaderModal({
 
   return (
     <div className={`fixed inset-0 z-[100] flex items-center justify-center p-4 ${isOpen ? '' : 'hidden'}`}>
-      <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={handleSafeClose} />
       
       <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col animate-in fade-in zoom-in duration-200">
         {/* Header Modal */}
@@ -139,26 +174,41 @@ export default function ProductionHeaderModal({
               <Trash2 className="w-3 h-3" />
               Reset Header
             </button>
-            <button onClick={onClose} type="button" className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-colors">
-              <X className="w-5 h-5" />
-            </button>
+            {!mustSelectOperator && (
+              <button onClick={handleSafeClose} type="button" className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-colors">
+                <X className="w-5 h-5" />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Body Modal (Form) */}
         <div className="p-6 overflow-y-auto custom-scrollbar">
-          {/* Banner Peringatan Pergantian Shift (Jika ada highlightOperator) */}
-          {highlightOperator && (
+          {/* Banner Peringatan Pergantian Shift (Jika ada highlightOperator / auto_shift) */}
+          {(highlightOperator || shiftPromptReason === "auto_shift") && (
             <div className="mb-4 p-4 bg-amber-50 border-2 border-amber-300 rounded-xl flex items-start gap-3 animate-fadeIn shadow-sm">
               <div className="w-8 h-8 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
                 <Settings2 className="w-4 h-4 animate-spin" />
               </div>
               <div>
                 <h4 className="text-xs font-black text-amber-900 uppercase">
-                  Penggantian Shift - Harap Ganti Nama Operator
+                  {shiftPromptReason === "auto_shift"
+                    ? `Pergantian Shift Otomatis — Grup ${activeShiftName}`
+                    : "Penggantian Shift - Harap Ganti Nama Operator"}
                 </h4>
                 <p className="text-[11px] font-semibold text-amber-800 mt-0.5 leading-relaxed">
-                  Laporan Akhir Shift telah disimpan. Silakan pilih <strong>Nama Operator & Grup Shift</strong> yang bertugas untuk shift baru ini.
+                  {shiftPromptReason === "auto_shift" ? (
+                    <>
+                      Waktu sudah memasuki shift baru dan Grup Shift otomatis disesuaikan ke{" "}
+                      <strong>Grup {activeShiftName}</strong>. Silakan pilih{" "}
+                      <strong>Nama Operator</strong> yang bertugas sebelum melanjutkan.
+                    </>
+                  ) : (
+                    <>
+                      Laporan Akhir Shift telah disimpan. Silakan pilih{" "}
+                      <strong>Nama Operator &amp; Grup Shift</strong> yang bertugas untuk shift baru ini.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -192,7 +242,7 @@ export default function ProductionHeaderModal({
               ? 'bg-amber-50/70 border-2 border-amber-400 shadow-md ring-2 ring-amber-400 ring-offset-2' 
               : 'bg-slate-50 border-slate-100'
           }`}>
-            <div className="flex flex-col gap-2">
+            <div ref={operatorWrapperRef} className="flex flex-col gap-2">
               <label className={`text-[10px] font-bold uppercase tracking-wider ${highlightOperator ? 'text-amber-900' : 'text-slate-500'}`}>
                 Grup Shift *
               </label>
@@ -206,18 +256,23 @@ export default function ProductionHeaderModal({
               {errors.groupId && <span className="text-red-500 text-[10px] font-bold">{errors.groupId.message as string}</span>}
             </div>
             
-            <div className="flex flex-col gap-2">
+            <div ref={operatorWrapperRef} className="flex flex-col gap-2">
               <label className={`text-[10px] font-bold uppercase tracking-wider ${highlightOperator ? 'text-amber-900' : 'text-slate-500'}`}>
                 Nama Operator (Shift {activeShiftName}) * {highlightOperator && <span className="text-amber-600 ml-1 font-black animate-pulse">(Wajib Disesuaikan)</span>}
               </label>
               <select {...register("operatorId")} className={`h-11 px-4 rounded-xl text-sm font-semibold transition-all outline-none ${
-                highlightOperator
+                (highlightOperator || shiftPromptReason === "auto_shift")
                   ? 'bg-white border-2 border-amber-500 text-amber-900 font-black focus:ring-4 focus:ring-amber-400/20 shadow-md ring-2 ring-amber-300'
                   : 'bg-white border border-slate-200 text-slate-700 focus:border-sky-400 focus:ring-4 focus:ring-sky-400/10 shadow-sm'
               }`}>
                 <option value="">-- Pilih Operator --</option>
                 {operators.map(op => <option key={op.id} value={op.id.toString()}>{op.name}</option>)}
               </select>
+              {operatorWarning && (
+                <span className="text-red-600 text-[11px] font-extrabold animate-pulse">
+                  {operatorWarning}
+                </span>
+              )}
               {errors.operatorId && <span className="text-red-500 text-[10px] font-bold">{errors.operatorId.message as string}</span>}
             </div>
 
@@ -396,16 +451,18 @@ export default function ProductionHeaderModal({
 
         {/* Footer Modal */}
         <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/50 rounded-b-2xl flex justify-end gap-3">
+          {!mustSelectOperator && (
+            <button
+              type="button"
+              onClick={handleSafeClose}
+              className="px-6 py-2.5 rounded-xl font-bold text-sm text-slate-600 hover:bg-slate-200 transition-colors cursor-pointer"
+            >
+              Tutup
+            </button>
+          )}
           <button
             type="button"
-            onClick={onClose}
-            className="px-6 py-2.5 rounded-xl font-bold text-sm text-slate-600 hover:bg-slate-200 transition-colors cursor-pointer"
-          >
-            Tutup
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             className="px-6 py-2.5 bg-[#0070bc] hover:bg-[#005a96] text-white font-bold text-sm rounded-xl shadow-sm hover:shadow transition-all flex items-center gap-2 cursor-pointer"
           >
             <Save className="w-4 h-4" />

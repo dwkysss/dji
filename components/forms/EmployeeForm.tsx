@@ -17,6 +17,9 @@ import { getOperatorsList } from "@/actions/operator-actions";
 import { createClient } from "@/lib/supabase/client";
 import { getJakartaDateTimeString } from "@/lib/shift-utils";
 import { triggerPiggybackSync } from "@/lib/offline-store";
+import { checkMachineHasActiveBlock } from "@/lib/local-sim-block";
+import { readHeaderShiftMeta } from "@/lib/header-shift-guard";
+import { useAutoShiftHeaderPrompt } from "@/hooks/useAutoShiftHeaderPrompt";
 import ProductTour, { ProductTourStep } from "@/components/ProductTour";
 import { useInputTheme } from "@/lib/input-theme-context";
 import { cn } from "@/lib/utils";
@@ -489,6 +492,7 @@ export default function EmployeeForm({
   const [isHeaderModalOpen, setIsHeaderModalOpen] = useState(false);
   const [highlightPotonganKe, setHighlightPotonganKe] = useState(false);
   const [highlightOperator, setHighlightOperator] = useState(false);
+  const [shiftPromptReason, setShiftPromptReason] = useState<"akhir_shift" | "auto_shift" | null>(null);
   const [showAdvancedActions, setShowAdvancedActions] = useState(false);
   const [activeInfo, setActiveInfo] = useState<string | null>(null);
   const [timerControls, setTimerControls] = useState<{
@@ -637,22 +641,9 @@ export default function EmployeeForm({
 
   const handleRequestMachineStop = async () => {
     const mc = String(watch("nomorMc") || "").trim().toUpperCase();
-    if (mc) {
-      try {
-        if (localStorage.getItem(`dji_machine_block_${mc}`)) {
-          setIsBlockGuardOpen(true);
-          return;
-        }
-      } catch {}
-      if (typeof navigator !== "undefined" && navigator.onLine) {
-        try {
-          const res = await getActiveMachineBlock(mc);
-          if (res?.success && res.block) {
-            setIsBlockGuardOpen(true);
-            return;
-          }
-        } catch {}
-      }
+    if (await checkMachineHasActiveBlock(mc, getActiveMachineBlock)) {
+      setIsBlockGuardOpen(true);
+      return;
     }
     setIsStopModalOpen(true);
   };
@@ -935,7 +926,7 @@ export default function EmployeeForm({
           const matched = operators.find((o) => o.name.toLowerCase() === String(parsed.operatorName).trim().toLowerCase());
           if (matched) opIdToSet = String(matched.id);
         }
-        if (!opIdToSet) {
+        if (!opIdToSet && !readHeaderShiftMeta()?.pendingOperatorSelection) {
           const activeId = localStorage.getItem("dji_active_operator_id");
           if (activeId) opIdToSet = activeId;
           else {
@@ -998,6 +989,24 @@ export default function EmployeeForm({
       localStorage.setItem("dji_last_selected_mc", currentChosenMc);
     } catch (e) {}
   }, [setValue, isEdit, reset, getValues]);
+
+  // Pantau pergantian shift otomatis (07:10 / 15:10 / 23:10 WIB):
+  // jika belum ganti operator di shift baru, geser grup otomatis & buka Header Modal
+  const { confirmCurrentShiftSelection } = useAutoShiftHeaderPrompt({
+    isEdit,
+    groups,
+    currentGroupId: watch("groupId") ? String(watch("groupId")) : "",
+    currentGroupName: activeShiftName,
+    currentOperatorId: watch("operatorId") ? String(watch("operatorId")) : "",
+    draftStorageKey: "dji_form_draft_panel",
+    setValue,
+    onTriggerShiftPrompt: () => {
+      setHighlightPotonganKe(false);
+      setHighlightOperator(true);
+      setShiftPromptReason("auto_shift");
+      setIsHeaderModalOpen(true);
+    },
+  });
 
   // Sinkronisasi dinamis ketika berpindah tab dari offline portal kembali ke online
   useEffect(() => {
@@ -1078,7 +1087,11 @@ export default function EmployeeForm({
                   localStorage.setItem("dji_active_operator_name", opName);
                   localStorage.setItem("dji_active_operator_id", String(value.operatorId));
                 }
+              } else {
+                existing.operatorId = "";
+                existing.operatorName = "";
               }
+              existing.savedAt = Date.now();
               if (value.groupId) existing.groupId = value.groupId;
               if (value.designId) existing.designId = value.designId;
               if (value.statusMatching) existing.statusMatching = value.statusMatching;
@@ -1423,11 +1436,13 @@ export default function EmployeeForm({
       const fullHeader = {
         ...headerDataToSave,
         operatorName: currentOpName,
+        savedAt: Date.now(),
       };
       localStorage.setItem("dji_form_header", JSON.stringify(fullHeader));
       if (currentOpName) {
         localStorage.setItem("dji_active_operator_name", currentOpName);
         localStorage.setItem("dji_active_operator_id", String(data.operatorId));
+        confirmCurrentShiftSelection(getGroupName(data.groupId));
       }
       if (data.nomorMc) {
         localStorage.setItem("dji_last_selected_mc", String(data.nomorMc).trim().toUpperCase());
@@ -1637,7 +1652,10 @@ export default function EmployeeForm({
     if (wasCutSubmit || wasAkhirShift) {
       setIsHeaderModalOpen(true);
       if (wasCutSubmit) setHighlightPotonganKe(true);
-      if (wasAkhirShift) setHighlightOperator(true);
+      if (wasAkhirShift) {
+        setHighlightOperator(true);
+        setShiftPromptReason("akhir_shift");
+      }
     }
   };
 
@@ -2067,8 +2085,9 @@ export default function EmployeeForm({
               setIsHeaderModalOpen(false);
               setHighlightPotonganKe(false);
               setHighlightOperator(false);
+              setShiftPromptReason(null);
               try {
-                const opId = String(watch("operatorId"));
+                const opId = String(watch("operatorId") || "");
                 const opName = getOperatorName(opId);
                 const currentHeader = {
                   nomorMc: watchNomorMc,
@@ -2088,11 +2107,13 @@ export default function EmployeeForm({
                   heavy: watch("heavy"),
                   shadow: watch("shadow"),
                   pinggiran: watch("pinggiran"),
+                  savedAt: Date.now(),
                 };
                 localStorage.setItem("dji_form_header", JSON.stringify(currentHeader));
-                if (opName) {
+                if (opName && opId) {
                   localStorage.setItem("dji_active_operator_name", opName);
                   localStorage.setItem("dji_active_operator_id", opId);
+                  confirmCurrentShiftSelection(activeShiftName);
                 }
                 if (currentHeader.nomorMc) {
                   localStorage.setItem("dji_last_selected_mc", String(currentHeader.nomorMc).trim().toUpperCase());
@@ -2109,6 +2130,7 @@ export default function EmployeeForm({
             onClearHeader={handleClearHeader}
             highlightPotonganKe={highlightPotonganKe}
             highlightOperator={highlightOperator}
+            shiftPromptReason={shiftPromptReason}
             pcsCount={fields.length}
             onChangePcsCount={handleChangePcsCount}
           />

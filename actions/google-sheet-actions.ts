@@ -775,7 +775,7 @@ function formatPotongKainBatchToSheetRow(batch: any) {
     pcsKe: pcsIndex,
     grade: computedOverallGrade,
     tglMending: batch.tanggal_mending || batch.tanggal_final || "",
-    tglPengiriman: "",
+    tglPengiriman: batch.tanggal_pengiriman || "",
     customer: header.no_customer || "",
     ket: ket || "-",
   };

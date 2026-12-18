@@ -6,6 +6,7 @@ import { PROBLEM_DETAILS } from "@/lib/constants";
 import { mapToCanonicalProblem } from "@/lib/canonical-problem-utils";
 
 export interface SpecialReportItem {
+  headerId?: string;
   kategori: string;
   detail: string;
   waktu_mulai: string;
@@ -303,8 +304,48 @@ export async function getMonthlyMachineReport(
     });
 
     // Pre-calculate shift assignment with continuation rule for overtime / same operator
-    const headerAssignment = new Map<string, { shiftDateStr: string; day: number; month: number; year: number; groupName: "A" | "B" | "C"; operatorName: string }>();
-    let prevAssigned: { shiftDateStr: string; shiftName: string; groupName: "A" | "B" | "C"; operatorName: string; timestamp: Date } | null = null;
+    const getShiftEndMs = (shiftDateStr: string, shiftName: string): number => {
+      if (shiftName === "Shift 1") {
+        return new Date(`${shiftDateStr}T15:10:00+07:00`).getTime();
+      }
+      if (shiftName === "Shift 2") {
+        return new Date(`${shiftDateStr}T23:10:00+07:00`).getTime();
+      }
+      const startMs = new Date(`${shiftDateStr}T07:10:00+07:00`).getTime();
+      return startMs + 24 * 60 * 60 * 1000;
+    };
+
+    // Index operator activity in Shift 1 (07:10 - 15:10) per calendar date to detect early Shift 1 clock-in (06:45 - 07:09:59)
+    const shift1OperatorsByCalDate = new Map<string, Set<string>>();
+    sortedHeaders.forEach((h: any) => {
+      const tsRaw = h.tanggal_jam || h.tgl;
+      if (!tsRaw) return;
+      const dtTmp = parseAsWibDate(tsRaw);
+      const wibTmp = new Date(dtTmp.getTime() + 7 * 60 * 60 * 1000);
+      const totMin = wibTmp.getUTCHours() * 60 + wibTmp.getUTCMinutes();
+      if (totMin >= 430 && totMin < 910) {
+        const calDate = wibTmp.toISOString().slice(0, 10);
+        let oprTmp = (h.operators?.nama_operator || h.pic || "").trim().toLowerCase();
+        if (oprTmp && oprTmp !== "admin") {
+          if (!shift1OperatorsByCalDate.has(calDate)) {
+            shift1OperatorsByCalDate.set(calDate, new Set());
+          }
+          shift1OperatorsByCalDate.get(calDate)!.add(oprTmp);
+        }
+      }
+    });
+
+    const headerAssignment = new Map<string, { shiftDateStr: string; shiftName: string; day: number; month: number; year: number; groupName: "A" | "B" | "C"; operatorName: string }>();
+    const assignedShiftByDayTeam = new Map<string, string>();
+    const activeOperatorsInShift = new Map<string, Set<string>>();
+    let prevAssigned: {
+      shiftDateStr: string;
+      shiftName: string;
+      groupName: "A" | "B" | "C";
+      operatorName: string;
+      timestamp: Date;
+      shiftEndMs: number;
+    } | null = null;
 
     sortedHeaders.forEach((h: any) => {
       let ts = h.tanggal_jam || h.tgl;
@@ -315,36 +356,64 @@ export async function getMonthlyMachineReport(
         }
       }
       const dt = parseAsWibDate(ts);
-      const naturalShiftDateStr = getShiftDate(ts);
-      const naturalShiftName = getShiftNameFromDate(dt);
+      let naturalShiftDateStr = getShiftDate(ts);
+      let naturalShiftName = getShiftNameFromDate(dt);
       let opr = (h.operators?.nama_operator || h.pic || "").trim();
       if (opr.toUpperCase() === "ADMIN" || !opr) {
         opr = "-";
       }
       const grp = normalizeGroupName(h.groups?.nama_grup || h.group_id, h.operators?.shift, "A");
 
+      // Jika operator tap START lebih awal (06:45 - 07:09:59 WIB), belum pernah kerja di Shift 3 sebelumnya,
+      // dan lanjut bekerja di Shift 1 (07:10 - 15:10) pada tanggal kalender yang sama -> masukkan ke Shift 1 hari ini.
+      const wibDate = new Date(dt.getTime() + 7 * 60 * 60 * 1000);
+      const totalMinutesWib = wibDate.getUTCHours() * 60 + wibDate.getUTCMinutes();
+      const calDateStr = wibDate.toISOString().slice(0, 10);
+      const oprLower = opr.toLowerCase();
+      if (
+        totalMinutesWib >= 405 &&
+        totalMinutesWib < 430 &&
+        opr !== "-" &&
+        !activeOperatorsInShift.get(`${naturalShiftDateStr}::Shift 3`)?.has(oprLower) &&
+        shift1OperatorsByCalDate.get(calDateStr)?.has(oprLower)
+      ) {
+        naturalShiftDateStr = calDateStr;
+        naturalShiftName = "Shift 1";
+      }
+
       let assignedShiftDateStr = naturalShiftDateStr;
       let assignedShiftName = naturalShiftName;
       let assignedGroup = grp;
 
-      if (prevAssigned) {
+      const isDirectMechanicRow = h.panel_no === "Downtime Mekanik (Direct)";
+      if (prevAssigned && !isDirectMechanicRow) {
         const isShiftBoundaryCrossed = naturalShiftDateStr !== prevAssigned.shiftDateStr || naturalShiftName !== prevAssigned.shiftName;
         const isSameOperator = opr && prevAssigned.operatorName && opr.toLowerCase() === prevAssigned.operatorName.toLowerCase();
-        
-        const timeDiffMs = dt.getTime() - prevAssigned.timestamp.getTime();
-        const timeDiffHours = timeDiffMs / (1000 * 60 * 60);
 
-        // Jika melewati batas jam kerja normal tetapi diinput oleh operator yang sama dalam rentang kerja bersambung (< 5 jam)
-        if (isShiftBoundaryCrossed && isSameOperator && timeDiffHours < 5 && timeDiffHours >= 0) {
+        // Hitung selisih terhadap batas resmi akhir shift sebelumnya (bukan timestamp header terakhir)
+        // agar lembur/keterlambatan akhir shift maksimal <= 4.5 jam tidak merembet menyeret seluruh shift berikutnya.
+        const msPastShiftEnd = dt.getTime() - prevAssigned.shiftEndMs;
+        const hoursPastShiftEnd = msPastShiftEnd / (1000 * 60 * 60);
+
+        if (isShiftBoundaryCrossed && isSameOperator && hoursPastShiftEnd >= 0 && hoursPastShiftEnd <= 4.5) {
           assignedShiftDateStr = prevAssigned.shiftDateStr;
           assignedShiftName = prevAssigned.shiftName;
           assignedGroup = prevAssigned.groupName;
         }
       }
 
+      if (opr !== "-") {
+        const shiftKey = `${assignedShiftDateStr}::${assignedShiftName}`;
+        if (!activeOperatorsInShift.has(shiftKey)) {
+          activeOperatorsInShift.set(shiftKey, new Set());
+        }
+        activeOperatorsInShift.get(shiftKey)!.add(oprLower);
+      }
+
       const parts = assignedShiftDateStr.split("-");
       const assignedObj = {
         shiftDateStr: assignedShiftDateStr,
+        shiftName: assignedShiftName,
         day: parseInt(parts[2]) || 1,
         month: parseInt(parts[1]) || 1,
         year: parseInt(parts[0]) || 2026,
@@ -359,6 +428,7 @@ export async function getMonthlyMachineReport(
         groupName: assignedGroup,
         operatorName: opr,
         timestamp: dt,
+        shiftEndMs: getShiftEndMs(assignedShiftDateStr, assignedShiftName),
       };
     });
 
@@ -465,6 +535,7 @@ export async function getMonthlyMachineReport(
       if (timeStamp) {
         if (!team.earliestTimestamp || timeStamp < team.earliestTimestamp) {
           team.earliestTimestamp = timeStamp;
+          assignedShiftByDayTeam.set(`${day}::${groupName}`, assignment.shiftName);
         }
       }
 
@@ -862,7 +933,34 @@ export async function getMonthlyMachineReport(
           if (code && code !== "BS") {
             const d = (row.detail || "").trim();
             const durSec = Number(row.durasi_detik) || Number(header.total_downtime_detik) || 0;
-            const { waktu_mulai, waktu_selesai } = resolveSpecialTimeRange(header, durSec, "MEKANIK");
+            let { waktu_mulai, waktu_selesai } = resolveSpecialTimeRange(header, durSec, "MEKANIK");
+            if (header.downtime_events) {
+              try {
+                const evs = typeof header.downtime_events === "string"
+                  ? JSON.parse(header.downtime_events)
+                  : Array.isArray(header.downtime_events)
+                    ? header.downtime_events
+                    : [];
+                const acts = Array.isArray(evs?.[0]?.activities) ? evs[0].activities : [];
+                const matchedAct = acts.find(
+                  (a: any) =>
+                    String(a?.kategori || "").toUpperCase() === code &&
+                    String(a?.detail || "").trim() === d &&
+                    Math.abs((Number(a?.durasiDetik) || 0) - durSec) <= 5
+                );
+                if (matchedAct?.startTimeMs && matchedAct?.endTimeMs) {
+                  const fmtHm = (ms: number) =>
+                    new Date(ms).toLocaleTimeString("id-ID", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: false,
+                      timeZone: "Asia/Jakarta",
+                    }).replace(".", ":");
+                  waktu_mulai = fmtHm(matchedAct.startTimeMs);
+                  waktu_selesai = fmtHm(matchedAct.endTimeMs);
+                }
+              } catch {}
+            }
             if (d) {
               if (!team.laporan_khusus_list) team.laporan_khusus_list = [];
               const exists = team.laporan_khusus_list.some(
@@ -875,6 +973,7 @@ export async function getMonthlyMachineReport(
               );
               if (!exists) {
                 team.laporan_khusus_list.push({
+                  headerId: header.id,
                   kategori: code,
                   detail: d,
                   waktu_mulai,
@@ -1063,11 +1162,11 @@ export async function getMonthlyMachineReport(
       return "A";
     }
 
-    function getShift1TeamFromRecord(teamName: string, dateStr?: string): string {
+    function getShift1TeamFromRecord(teamName: string, dateStr?: string, resolvedShift?: string): string {
       if (!dateStr) return teamName;
       try {
         const dt = parseAsWibDate(dateStr);
-        const shift = getShiftName(dt);
+        const shift = resolvedShift || getShiftName(dt);
         if (shift === "Shift 1") {
           return teamName;
         } else if (shift === "Shift 2") {
@@ -1105,7 +1204,8 @@ export async function getMonthlyMachineReport(
       let shift1Team = lastKnownShift1Team;
       if (earliestRecord) {
         const rec = earliestRecord as { team: string; timestamp: string };
-        shift1Team = getShift1TeamFromRecord(rec.team, rec.timestamp);
+        const resolvedShift = assignedShiftByDayTeam.get(`${dayData.tanggal}::${rec.team}`);
+        shift1Team = getShift1TeamFromRecord(rec.team, rec.timestamp, resolvedShift);
         lastKnownShift1Team = shift1Team;
       }
 

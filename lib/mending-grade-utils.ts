@@ -122,6 +122,9 @@ export const hasRealDefect = (item: any): boolean => {
 export const isPanelGagalCacatAja = (item: any): boolean => {
   if (!item) return false;
 
+  // Panel BS eksplisit (BS AWAL/AKHIR, (BS), atau kategori BS) bukan "gagal cacat aja"
+  if (isBsAwalAkhir(item)) return false;
+
   // Jika panel memiliki cacat riil, maka BUKAN "gagal cacat aja"
   if (hasRealDefect(item)) return false;
 
@@ -144,8 +147,16 @@ export const isPanelGagalCacatAja = (item: any): boolean => {
     item.panel_no_str ||
       item.panel_no ||
       item.panelNo ||
+      item.displayNo ||
+      item.production_headers?.panel_no ||
+      item.detail?.panel_no ||
+      item.detail?.production_headers?.panel_no ||
       ""
   ).toUpperCase();
+
+  if (pNo.includes("(BS)") || kat.split(",").map((c) => c.trim()).includes("BS")) {
+    return false;
+  }
 
   if (det.includes("GAGAL CACAT") || pNo.includes("GAGAL CACAT")) return true;
   if (kat === "G" || kat === "GAGAL CACAT") return true;

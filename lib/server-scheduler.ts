@@ -16,12 +16,18 @@ import {
   syncAllDesignReportMachines,
   getDesignReportScheduleSettings,
 } from "@/actions/google-sheet-actions";
+import {
+  getAnomalyMonitorSettings,
+  runAnomalyScanAndNotify,
+} from "@/actions/anomaly-actions";
 
 declare global {
   // eslint-disable-next-line no-var
   var __dji_server_scheduler_started: boolean | undefined;
   // eslint-disable-next-line no-var
   var __dji_scheduler_cache_invalidate: (() => void) | undefined;
+  // eslint-disable-next-line no-var
+  var __dji_anomaly_cache_invalidate: (() => void) | undefined;
 }
 
 interface CachedItem<T> {
@@ -36,16 +42,21 @@ let cachedMonthly: CachedItem<Awaited<ReturnType<typeof getAutoSyncScheduleSetti
 let cachedPotong: CachedItem<Awaited<ReturnType<typeof getPotongKainScheduleSettings>>> | null = null;
 let cachedDaily: CachedItem<Awaited<ReturnType<typeof getDailyInspectMendingScheduleSettings>>> | null = null;
 let cachedDesignReport: CachedItem<Awaited<ReturnType<typeof getDesignReportScheduleSettings>>> | null = null;
+let cachedAnomalySettings: CachedItem<Awaited<ReturnType<typeof getAnomalyMonitorSettings>>> | null = null;
 
 export function invalidateServerSchedulerCache() {
   cachedMonthly = null;
   cachedPotong = null;
   cachedDaily = null;
   cachedDesignReport = null;
+  cachedAnomalySettings = null;
 }
 
 // Simpan fungsi invalidasi di globalThis agar bisa dipanggil saat form setting disimpan
 globalThis.__dji_scheduler_cache_invalidate = invalidateServerSchedulerCache;
+globalThis.__dji_anomaly_cache_invalidate = () => {
+  cachedAnomalySettings = null;
+};
 
 async function getCachedMonthlySettings() {
   const now = Date.now();
@@ -83,12 +94,25 @@ async function getCachedDesignReportSettings() {
   return cachedDesignReport.data;
 }
 
+async function getCachedAnomalySettings() {
+  const now = Date.now();
+  if (!cachedAnomalySettings || now - cachedAnomalySettings.cachedAt > CACHE_TTL_MS) {
+    const data = await getAnomalyMonitorSettings();
+    cachedAnomalySettings = { data, cachedAt: now };
+  }
+  return cachedAnomalySettings.data;
+}
+
 const lastSyncedKeys = {
   monthly: "",
   potong: "",
   daily: "",
   designReport: "",
+  anomalySummary: "",
 };
+
+let lastAnomalyIntervalCheckMs = 0;
+let isScanningAnomalies = false;
 
 let isSyncing = false;
 
@@ -280,6 +304,63 @@ export function initServerScheduler() {
         console.error(
           "[Server Scheduler] ❌ Gagal eksekusi sync Laporan Per Desain:",
           errDesign
+        );
+      }
+
+      // 5. Deteksi Anomali Produksi Otomatis & Notifikasi Telegram
+      try {
+        const anomalyRes = await getCachedAnomalySettings();
+        const cfg = anomalyRes?.settings;
+        if (cfg?.enabled && cfg.hasBotToken && cfg.chatIds && !isScanningAnomalies) {
+          const targetSummaryTime = (cfg.dailySummaryTime || "07:45").trim();
+          const summaryKey = `anom_sum_${todayDate}_${targetSummaryTime}`;
+
+          if (
+            cfg.dailySummaryEnabled &&
+            currentTime === targetSummaryTime &&
+            lastSyncedKeys.anomalySummary !== summaryKey
+          ) {
+            lastSyncedKeys.anomalySummary = summaryKey;
+            lastAnomalyIntervalCheckMs = Date.now();
+            isScanningAnomalies = true;
+            try {
+              const resSum = await runAnomalyScanAndNotify({
+                sendToTelegram: true,
+                isDailySummary: true,
+              });
+              console.log(
+                `[Server Scheduler] 🚨 [Ringkasan Anomali Harian] ${resSum.summary?.counts.total ?? 0} temuan, terkirim ke ${resSum.sentCount ?? 0} chat.`
+              );
+            } finally {
+              isScanningAnomalies = false;
+            }
+          } else {
+            const intervalMs = Math.max(5, cfg.intervalMinutes || 30) * 60 * 1000;
+            const nowEpoch = Date.now();
+            if (nowEpoch - lastAnomalyIntervalCheckMs >= intervalMs) {
+              lastAnomalyIntervalCheckMs = nowEpoch;
+              isScanningAnomalies = true;
+              try {
+                const resInt = await runAnomalyScanAndNotify({
+                  sendToTelegram: true,
+                  isDailySummary: false,
+                });
+                if ((resInt.newlyNotifiedCount || 0) > 0) {
+                  console.log(
+                    `[Server Scheduler] 🚨 [Anomali Periodik] ${resInt.newlyNotifiedCount} anomali baru dikirim ke Telegram.`
+                  );
+                }
+              } finally {
+                isScanningAnomalies = false;
+              }
+            }
+          }
+        }
+      } catch (errAnomaly) {
+        isScanningAnomalies = false;
+        console.error(
+          "[Server Scheduler] ❌ Gagal eksekusi deteksi anomali:",
+          errAnomaly
         );
       }
     } catch (globalErr) {

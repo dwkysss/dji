@@ -4,27 +4,36 @@ import React, { useState, useEffect, useRef } from "react";
 import { useFieldArray, Control, UseFormSetValue, UseFormWatch } from "react-hook-form";
 import { Play, Square, Timer, AlertTriangle, Plus, X, Trash2, Box, CheckCircle2, RefreshCw, FileText, Lock, User, ClipboardList, Info, Edit3, Link2, Lightbulb, Pin, Layers, Zap, ChevronDown, ChevronUp } from "lucide-react";
 import { ContinuousFormInput } from "@/lib/schemas";
-import { submitMechanicDowntime, cancelMechanicDowntime, getActiveMachineBlock, syncMachineBlockMetadata } from "@/actions/mechanic-actions";
+import {
+  submitMechanicDowntime,
+  cancelMechanicDowntime,
+  getActiveMachineBlock,
+  syncMachineBlockMetadata,
+  syncBlockShiftSegments,
+  saveBlockShiftReport,
+  MachineBlockShiftReport,
+} from "@/actions/mechanic-actions";
 import { getProblemDetailsGrouped, getModularProblemDefinitions } from "@/actions/problem-detail-actions";
 import { getBlockRequiredDefects } from "@/actions/machine-config-actions";
 import WifiDowntimeTrigger from "./WifiDowntimeTrigger";
 import { useWifiContext } from "@/lib/wifi-context";
-import { getShiftName, getShiftDate, getShiftBoundarySegments, formatDurationSmart } from "@/lib/shift-utils";
+import { getShiftName, getShiftDate, getShiftBoundarySegments, formatDurationSmart, parseAsWibDate } from "@/lib/shift-utils";
 import { getFlexibleProblemDetail } from "@/lib/canonical-problem-utils";
 import { GROUPED_PROBLEM_DETAILS, PROBLEM_DETAILS, DEFAULT_MODULAR_DEFINITIONS } from "@/lib/constants";
 import { getProblemGroupMapping } from "@/actions/problem-detail-actions";
 import { useAuth } from "@/lib/auth-context";
 import { useInputTheme } from "@/lib/input-theme-context";
+import { saveFinalizedSimulatedBatch } from "@/lib/local-sim-block";
 import { cn } from "@/lib/utils";
 
 const PROBLEM_CATEGORIES = [
-  { id: "A", name: "Kode A: Masalah dan Perbaikan Benang" },
-  { id: "B", name: "Kode B: Perbaikan Jarum dan Element Rajutan (Mechanical)" },
-  { id: "C", name: "Kode C: Pengaturan dan Design stup" },
-  { id: "D", name: "Kode D: Bahan Baku dan penggantian Benang" },
-  { id: "E", name: "Kode E: Masalah Kelistrikan" },
-  { id: "F", name: "Kode F: Perawatan Mesin,Perbaikan Mekanik (maintenance)" },
-  { id: "G", name: "Kode G: Faktor Eksternal dan Non-Teknis" },
+  { id: "A", name: "Kode A: Masalah dan Perbaikan Benang", shortLabel: "Masalah Benang" },
+  { id: "B", name: "Kode B: Perbaikan Jarum dan Element Rajutan (Mechanical)", shortLabel: "Jarum & Rajutan" },
+  { id: "C", name: "Kode C: Pengaturan dan Design stup", shortLabel: "Setting & Desain" },
+  { id: "D", name: "Kode D: Bahan Baku dan penggantian Benang", shortLabel: "Ganti Benang / Bahan" },
+  { id: "E", name: "Kode E: Masalah Kelistrikan", shortLabel: "Kelistrikan / Servo" },
+  { id: "F", name: "Kode F: Perawatan Mesin,Perbaikan Mekanik (maintenance)", shortLabel: "Mekanik / Servis" },
+  { id: "G", name: "Kode G: Faktor Eksternal dan Non-Teknis", shortLabel: "Lainnya / Non-Teknis" },
 ];
 
 export const getCanonicalProblemDetail = (catId: string, obj: string, act: string): string => {
@@ -1030,7 +1039,7 @@ export default function DowntimeTracker({
       handoffLogs: [...logs, syncLog],
     };
     setActiveBlock(updated);
-    if (targetMc) {
+    if (targetMc && !latestBlock.isSimulatedLocal) {
       localStorage.setItem(`dji_machine_block_${targetMc}`, JSON.stringify(updated));
       syncMachineBlockMetadata({
         headerId: updated.draftHeaderId,
@@ -1059,6 +1068,479 @@ export default function DowntimeTracker({
   const [showConfirmBlockModal, setShowConfirmBlockModal] = useState(false);
   const [showConfirmCancelModal, setShowConfirmCancelModal] = useState(false);
   const [showAddNoteModal, setShowAddNoteModal] = useState(false);
+  const [showQuickUnblockModal, setShowQuickUnblockModal] = useState(false);
+  const [quickUnblockMissingPrevCount, setQuickUnblockMissingPrevCount] = useState(0);
+  const [quickUnblockSummaryText, setQuickUnblockSummaryText] = useState("");
+  const [quickUnblockShiftKey, setQuickUnblockShiftKey] = useState("");
+  const [shiftReportTarget, setShiftReportTarget] = useState<{
+    shiftDate: string;
+    shiftGroup: "A" | "B" | "C";
+    shiftName: string;
+    startTime: number;
+    endTime: number;
+  } | null>(null);
+  const [shiftReportGroup, setShiftReportGroup] = useState<"A" | "B" | "C">("A");
+  const [shiftReportOpId, setShiftReportOpId] = useState("");
+  const [shiftReportOpName, setShiftReportOpName] = useState("");
+  const [shiftReportKat, setShiftReportKat] = useState("D");
+  const [shiftReportDetail, setShiftReportDetail] = useState("");
+  const [shiftReportActivities, setShiftReportActivities] = useState<
+    Array<{ id: string; kategori: string; detail: string; startHm: string; reportedAtMs?: number; locked?: boolean }>
+  >([]);
+  const [shiftReportError, setShiftReportError] = useState<string | null>(null);
+  const [shiftReportToast, setShiftReportToast] = useState<{ type: "success" | "info"; message: string } | null>(null);
+  const [isSavingShiftReport, setIsSavingShiftReport] = useState(false);
+  const [isLocalDev, setIsLocalDev] = useState(false);
+  const [simExtraHours, setSimExtraHours] = useState(0);
+  const [simCustomHoursInput, setSimCustomHoursInput] = useState("2");
+  const [showSimPasswordModal, setShowSimPasswordModal] = useState(false);
+  const [simPasswordInput, setSimPasswordInput] = useState("");
+  const [simPasswordError, setSimPasswordError] = useState<string | null>(null);
+  const hasHydratedSimRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      // Aktif di browser (termasuk production) selama masa penyuluhan; data 100% lokal di localStorage
+      setIsLocalDev(true);
+      try {
+        const raw = localStorage.getItem("dji_local_sim_active_block");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.activeBlock?.isSimulatedLocal) {
+            const extra = Number(parsed.simExtraHours) || 0;
+            setSimExtraHours(extra);
+            setActiveBlock(parsed.activeBlock);
+            const simNow = Date.now() + extra * 3600 * 1000;
+            setBlockLiveSeconds(
+              Math.max(0, Math.floor((simNow - parsed.activeBlock.startTime) / 1000))
+            );
+          }
+        }
+      } catch {}
+      hasHydratedSimRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isLocalDev || !hasHydratedSimRef.current || typeof window === "undefined") return;
+    try {
+      if (activeBlock?.isSimulatedLocal) {
+        localStorage.setItem(
+          "dji_local_sim_active_block",
+          JSON.stringify({
+            activeBlock,
+            simExtraHours,
+            designId: watch("designId") || "WLD 7075 AO",
+            potonganKe: watch("potonganKe") || 1,
+            savedAt: Date.now(),
+          })
+        );
+      } else {
+        localStorage.removeItem("dji_local_sim_active_block");
+      }
+    } catch {}
+  }, [isLocalDev, activeBlock, simExtraHours]);
+
+  const handleAdvanceSimulationHours = (addHours: number) => {
+    if (!activeBlock?.isSimulatedLocal || isNaN(addHours) || addHours <= 0) return;
+    setSimExtraHours((prev) => {
+      const next = prev + addHours;
+      const simNow = Date.now() + next * 3600 * 1000;
+      setBlockLiveSeconds(Math.max(0, Math.floor((simNow - activeBlock.startTime) / 1000)));
+      return next;
+    });
+  };
+
+  const handleStartLocalBlockSimulation = () => {
+    const now = Date.now();
+    const startTimeMs = now - 60 * 60 * 1000; // Mulai dari 1 jam lalu (1 shift aktif), lalu bisa klik +Jam manual
+    const startDateObj = new Date(startTimeMs);
+    const startTimeStr = startDateObj.toLocaleTimeString("id-ID", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Asia/Jakarta",
+    });
+    const startDateStr = startDateObj.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta" });
+    const startIso = getShiftDate(startDateObj);
+    const initialGrp: "A" | "B" | "C" = normalizeBlockShiftGroup(watch("groupId"), "B");
+
+    const simBlock = {
+      id: `sim-block-${startTimeMs}`,
+      draftHeaderId: `sim-local-${startTimeMs}`,
+      nomorMc: targetMc || watch("nomorMc") || "R1",
+      startTime: startTimeMs,
+      startTimeStr,
+      startDateStr,
+      dateIso: startIso,
+      initialReporter: currentOperatorName || "Irma P",
+      shift: initialGrp,
+      isAutoBlocked: true,
+      isSimulatedLocal: true,
+      lastHeartbeatHour: 1,
+      handoffLogs: [
+        {
+          id: `sim-log-${startTimeMs}`,
+          startTime: startTimeMs,
+          operatorName: currentOperatorName || "Irma P",
+          shift: initialGrp,
+          timestamp: startTimeStr,
+          dateStr: startDateStr,
+          dateIso: startIso,
+          notes: `Simulasi Lokal: Mulai berhenti 1 jam lalu (Grup ${initialGrp})`,
+        },
+      ],
+      shiftReports: {},
+    };
+
+    setSimExtraHours(0);
+    setActiveBlock(simBlock);
+    setBlockLiveSeconds(3600);
+    setShiftReportToast({
+      type: "info",
+      message: "Simulasi aktif (1 jam). Klik +1/+4/+8 Jam untuk melihat baris shift muncul otomatis!",
+    });
+  };
+
+  useEffect(() => {
+    if (!shiftReportToast) return;
+    const t = setTimeout(() => setShiftReportToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [shiftReportToast]);
+
+  const normalizeBlockShiftGroup = (raw?: string | number | null, fallback: "A" | "B" | "C" = "A"): "A" | "B" | "C" => {
+    if (!raw) return fallback;
+    const s = String(raw).toUpperCase().trim();
+    if (s === "2" || s.includes("B")) return "B";
+    if (s === "3" || s.includes("C")) return "C";
+    if (s === "1" || s.includes("A")) return "A";
+    return fallback;
+  };
+
+  const formatEpochToWibHm = (ms: number): string => {
+    try {
+      return new Date(ms)
+        .toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+          timeZone: "Asia/Jakarta",
+        })
+        .replace(".", ":");
+    } catch {
+      return "07:10";
+    }
+  };
+
+  const resolveHmInsideSegment = (hm: string, segStartMs: number, segEndMs: number): number => {
+    const match = String(hm || "").match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) return segStartMs;
+    const hh = String(Math.min(23, Math.max(0, parseInt(match[1], 10)))).padStart(2, "0");
+    const mm = String(Math.min(59, Math.max(0, parseInt(match[2], 10)))).padStart(2, "0");
+    const startCalDate = new Date(segStartMs).toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+    const nextCalDate = new Date(segStartMs + 24 * 3600 * 1000).toLocaleDateString("en-CA", {
+      timeZone: "Asia/Jakarta",
+    });
+    const cand1 = parseAsWibDate(`${startCalDate}T${hh}:${mm}:00`).getTime();
+    const cand2 = parseAsWibDate(`${nextCalDate}T${hh}:${mm}:00`).getTime();
+
+    if (cand1 >= segStartMs && cand1 <= segEndMs) return cand1;
+    if (cand2 >= segStartMs && cand2 <= segEndMs) return cand2;
+    const dist1 = Math.min(Math.abs(cand1 - segStartMs), Math.abs(cand1 - segEndMs));
+    const dist2 = Math.min(Math.abs(cand2 - segStartMs), Math.abs(cand2 - segEndMs));
+    const best = dist2 < dist1 ? cand2 : cand1;
+    return Math.min(Math.max(best, segStartMs), segEndMs);
+  };
+
+  const formatShortHmDuration = (sec: number): string => {
+    const safe = Math.max(0, Math.round(sec));
+    const h = Math.floor(safe / 3600);
+    const m = Math.floor((safe % 3600) / 60);
+    if (h > 0 && m > 0) return `${h}j ${m}m`;
+    if (h > 0) return `${h}j`;
+    return `${Math.max(1, m)}m`;
+  };
+
+  const handleOpenShiftReportModal = (
+    seg: {
+      shiftDate: string;
+      shiftGroup: "A" | "B" | "C";
+      shiftName: string;
+      startTime: number;
+      endTime: number;
+    },
+    options?: { appendNewActivity?: boolean }
+  ) => {
+    const key = `${seg.shiftDate}::${seg.shiftGroup}`;
+    const existing: MachineBlockShiftReport | undefined = activeBlock?.shiftReports?.[key];
+    const segStartHm = formatEpochToWibHm(seg.startTime);
+    setShiftReportGroup(seg.shiftGroup);
+    setShiftReportError(null);
+
+    let initActs: Array<{ id: string; kategori: string; detail: string; startHm: string; reportedAtMs?: number; locked?: boolean }> = [];
+
+    if (existing) {
+      setShiftReportOpId(existing.operatorId || "");
+      setShiftReportOpName(existing.operatorName || "");
+      setShiftReportKat(existing.kategori || "D");
+      setShiftReportDetail(existing.detail || "");
+      if (Array.isArray(existing.activities) && existing.activities.length > 0) {
+        initActs = existing.activities.map((a, idx) => ({
+          id: a.id || `act-${idx}-${Date.now()}`,
+          kategori: a.kategori || "D",
+          detail: a.detail || "",
+          startHm: idx === 0 ? segStartHm : formatEpochToWibHm(a.startTimeMs || seg.startTime),
+          reportedAtMs: a.reportedAtMs ?? existing.updatedAt,
+        }));
+      } else {
+        initActs = [
+          {
+            id: `act-0-${Date.now()}`,
+            kategori: existing.kategori || "D",
+            detail: existing.detail || "",
+            startHm: segStartHm,
+            reportedAtMs: existing.updatedAt,
+          },
+        ];
+      }
+    } else {
+      const curGroup = normalizeBlockShiftGroup(watch("groupId"), "A");
+      const curOpId = String(watch("operatorId") || "");
+      const curOpObj = resolvedAllOperators.find((o) => String(o.id) === curOpId);
+      if (curGroup === seg.shiftGroup && curOpObj) {
+        setShiftReportOpId(String(curOpObj.id));
+        setShiftReportOpName(curOpObj.name);
+      } else {
+        setShiftReportOpId("");
+        setShiftReportOpName("");
+      }
+      setShiftReportKat("D");
+      setShiftReportDetail("");
+      initActs = [
+        {
+          id: `act-0-${Date.now()}`,
+          kategori: "D",
+          detail: "",
+          startHm: segStartHm,
+        },
+      ];
+    }
+
+    if (options?.appendNewActivity) {
+      initActs = initActs.map((item) => ({ ...item, locked: true }));
+      const nowMs = activeBlock?.isSimulatedLocal
+        ? Date.now() + simExtraHours * 3600 * 1000
+        : Date.now();
+      const prevAct = initActs[initActs.length - 1];
+      const prevStartMs = prevAct
+        ? resolveHmInsideSegment(prevAct.startHm, seg.startTime, seg.endTime)
+        : seg.startTime;
+      // Prioritaskan jam saat kegiatan sebelumnya dilaporkan (reportedAtMs) agar durasi kegiatan baru
+      // langsung menghitung dari selesainya laporan kegiatan sebelumnya hingga sekarang!
+      const candidateMs =
+        prevAct?.reportedAtMs &&
+        prevAct.reportedAtMs > prevStartMs + 60_000 &&
+        prevAct.reportedAtMs < seg.endTime - 60_000
+          ? prevAct.reportedAtMs
+          : nowMs;
+      const suggestedMs = Math.min(
+        Math.max(candidateMs, prevStartMs + 60_000),
+        Math.max(prevStartMs + 60_000, seg.endTime - 60_000)
+      );
+      initActs.push({
+        id: `act-${initActs.length}-${Date.now()}`,
+        kategori: "B",
+        detail: "",
+        startHm: formatEpochToWibHm(suggestedMs),
+        locked: false,
+      });
+    }
+
+    setShiftReportActivities(initActs);
+    setShiftReportTarget(seg);
+  };
+
+  const handleAddShiftActivity = () => {
+    if (!shiftReportTarget) return;
+    const segStart = shiftReportTarget.startTime;
+    const segEnd = shiftReportTarget.endTime;
+    const nowMs = activeBlock?.isSimulatedLocal
+      ? Date.now() + simExtraHours * 3600 * 1000
+      : Date.now();
+    const isNowInside = nowMs > segStart + 60_000 && nowMs < segEnd - 60_000;
+    const lastAct = shiftReportActivities[shiftReportActivities.length - 1];
+    const lastStartMs = lastAct
+      ? resolveHmInsideSegment(lastAct.startHm, segStart, segEnd)
+      : segStart;
+    const hasValidReportedAt =
+      lastAct?.reportedAtMs &&
+      lastAct.reportedAtMs > lastStartMs + 60_000 &&
+      lastAct.reportedAtMs < segEnd - 60_000;
+    const suggestedMs = hasValidReportedAt
+      ? (lastAct.reportedAtMs as number)
+      : isNowInside
+        ? Math.max(nowMs, lastStartMs + 60_000)
+        : Math.round((lastStartMs + segEnd) / 2);
+
+    setShiftReportActivities((prev) => [
+      ...prev,
+      {
+        id: `act-${prev.length}-${Date.now()}`,
+        kategori: "B",
+        detail: "",
+        startHm: formatEpochToWibHm(
+          Math.min(Math.max(suggestedMs, lastStartMs + 60_000), Math.max(lastStartMs + 60_000, segEnd - 60_000))
+        ),
+      },
+    ]);
+  };
+
+  const handleSaveShiftReport = async () => {
+    if (!activeBlock?.draftHeaderId || !shiftReportTarget) return;
+    const opName = shiftReportOpName.trim();
+    if (!opName) {
+      setShiftReportError("Pilih nama operator yang bertugas pada shift ini terlebih dahulu.");
+      return;
+    }
+
+    const activeList =
+      shiftReportActivities.length > 0
+        ? shiftReportActivities
+        : [
+            {
+              id: `act-0-${Date.now()}`,
+              kategori: shiftReportKat || "D",
+              detail: shiftReportDetail,
+              startHm: formatEpochToWibHm(shiftReportTarget.startTime),
+            },
+          ];
+
+    const emptyIdx = activeList.findIndex((a) => !String(a.detail || "").trim());
+    if (emptyIdx >= 0) {
+      setShiftReportError(
+        activeList.length > 1
+          ? `Isi keterangan pada Kegiatan ${emptyIdx + 1} terlebih dahulu.`
+          : "Isi keterangan kegiatan/kendala pada shift ini terlebih dahulu."
+      );
+      return;
+    }
+
+    const effectiveNowMs = activeBlock.isSimulatedLocal
+      ? Date.now() + simExtraHours * 3600 * 1000
+      : Date.now();
+
+    const activitiesPayload = activeList.map((a, idx) => ({
+      id: a.id || `act-${idx}-${Date.now()}`,
+      kategori: a.kategori || "D",
+      detail: a.detail.trim(),
+      startTimeMs:
+        idx === 0
+          ? shiftReportTarget.startTime
+          : resolveHmInsideSegment(
+              a.startHm,
+              shiftReportTarget.startTime,
+              shiftReportTarget.endTime
+            ),
+      reportedAtMs: (a as any).reportedAtMs ?? effectiveNowMs,
+    }));
+
+    const primaryKat = activitiesPayload[0]?.kategori || "D";
+    const summaryDetail =
+      activitiesPayload.length > 1
+        ? activitiesPayload.map((a) => `[${a.kategori}] ${a.detail}`).join(" ; ")
+        : activitiesPayload[0].detail;
+
+    setShiftReportError(null);
+
+    const reportPayload: MachineBlockShiftReport = {
+      shiftDate: shiftReportTarget.shiftDate,
+      shiftGroup: shiftReportGroup,
+      shiftName: shiftReportTarget.shiftName,
+      operatorId: shiftReportOpId || undefined,
+      operatorName: opName,
+      kategori: primaryKat,
+      detail: summaryDetail,
+      activities: activitiesPayload,
+      updatedAt: Date.now(),
+    };
+
+    // Mode Simulasi Lokal: update state lokal saja tanpa menulis ke Supabase
+    if (activeBlock.isSimulatedLocal) {
+      const key = `${shiftReportTarget.shiftDate}::${shiftReportGroup}`;
+      const nextReports = {
+        ...(activeBlock.shiftReports || {}),
+        [key]: reportPayload,
+      };
+      setActiveBlock({ ...activeBlock, shiftReports: nextReports });
+      setShiftReportTarget(null);
+      setShiftReportToast({
+        type: "success",
+        message:
+          activitiesPayload.length > 1
+            ? `[Simulasi] Shift ${shiftReportGroup} (${opName}) tersimpan (${activitiesPayload.length} kegiatan).`
+            : `[Simulasi] Laporan Shift ${shiftReportGroup} (${opName}) tersimpan di tampilan lokal.`,
+      });
+      return;
+    }
+
+    setIsSavingShiftReport(true);
+    try {
+      const targetMachine = targetMc || watch("nomorMc") || "R1";
+      const initialShift = normalizeBlockShiftGroup(activeBlock.shift || watch("groupId"), "A");
+      const res = await saveBlockShiftReport({
+        draftHeaderId: activeBlock.draftHeaderId,
+        blockId: activeBlock.id,
+        nomorMc: targetMachine,
+        startTime: activeBlock.startTime,
+        initialShiftGroup: initialShift,
+        initialReporter: activeBlock.initialReporter,
+        designId: watch("designId") || "",
+        course: watch("course") || "",
+        pick: watch("pick") || "",
+        rpm: watch("rpm") || "",
+        potonganKe: watch("potonganKe") || "",
+        isAutoBlocked: Boolean(activeBlock.isAutoBlocked),
+        heartbeatHour: activeBlock.lastHeartbeatHour || 1,
+        handoffLogs: activeBlock.handoffLogs || [],
+        report: reportPayload,
+      });
+
+      if (res.alreadyClosed) {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem(`dji_machine_block_${targetMachine}`);
+        }
+        setActiveBlock(null);
+        setBlockLiveSeconds(0);
+        setShiftReportTarget(null);
+        setShiftReportToast({
+          type: "info",
+          message: res.error || "Blokir mesin ini sudah diselesaikan dari perangkat lain.",
+        });
+        return;
+      }
+
+      if (!res.success) {
+        setShiftReportError("Gagal menyimpan laporan shift: " + (res.error || "Unknown error"));
+        return;
+      }
+
+      if (res.block) {
+        setActiveBlock(res.block);
+        if (typeof window !== "undefined") {
+          localStorage.setItem(`dji_machine_block_${targetMachine}`, JSON.stringify(res.block));
+        }
+      }
+      setShiftReportTarget(null);
+      setShiftReportToast({
+        type: "success",
+        message: `Laporan Shift ${shiftReportGroup} (${opName}) berhasil disimpan.`,
+      });
+    } catch (err: any) {
+      console.error("Gagal menyimpan laporan shift:", err);
+      setShiftReportError("Terjadi kesalahan saat menyimpan laporan shift.");
+    } finally {
+      setIsSavingShiftReport(false);
+    }
+  };
   const [progressNoteText, setProgressNoteText] = useState("");
   const [showBlockSimPanel, setShowBlockSimPanel] = useState(false);
 
@@ -1186,49 +1668,34 @@ export default function DowntimeTracker({
     }
   };
 
-  // Live Heartbeat Update (Solusi 1): Memperbarui durasi draft ID yang sama setiap bertambah 1 jam
-  const executeHeartbeatUpdate = async (hour: number, totalSeconds: number) => {
-    if (!activeBlock?.draftHeaderId || isHeartbeatingRef.current) return;
+  // Live Heartbeat Update: Menyelaraskan segmen per shift (<= 8 jam per shift) sesuai rotasi grup asli mesin
+  const executeHeartbeatUpdate = async (hour: number, _totalSeconds: number) => {
+    if (!activeBlock?.draftHeaderId || activeBlock?.isSimulatedLocal || isHeartbeatingRef.current) return;
     isHeartbeatingRef.current = true;
 
     try {
       const targetMachine = targetMc || watch("nomorMc") || "R1";
-      const rawGroupId = watch("groupId") || activeBlock.shift || "A";
-      const initialShift = activeBlock.shift || (String(rawGroupId) === "2" ? "B" : String(rawGroupId) === "3" ? "C" : "A");
-      const labelPrefix = activeBlock.isAutoBlocked ? "[Auto-Block]" : "[Blok Mesin]";
-      const draftEvent = {
-        id: `auto-draft-${activeBlock.startTime}`,
-        blockId: activeBlock.id,
-        startTime: activeBlock.startTime,
-        startTimeStr: activeBlock.startTimeStr,
-        startDateStr: activeBlock.startDateStr,
-        dateIso: activeBlock.dateIso,
-        initialReporter: activeBlock.initialReporter,
-        durasiDetik: totalSeconds,
-        pcsKe: "Semua",
-        dikerjakanOleh: `Perbaikan Khusus (${activeBlock.initialReporter || "Operator"})`,
-        kategori: "F",
-        detail: `${labelPrefix} Mesin Mati > ${hour} Jam (Menunggu Klasifikasi Lapangan)`,
-        shift: initialShift,
-        notes: `Heartbeat Update Jam ke-${hour}: Mesin masih dalam perbaikan.`,
-        isAutoBlocked: Boolean(activeBlock.isAutoBlocked),
-        isDraft: true,
-        lastHeartbeatHour: hour,
-        handoffLogs: activeBlock.handoffLogs || [],
-      };
+      const rawGroupId = activeBlock.shift || watch("groupId") || "A";
+      const initialShift = normalizeBlockShiftGroup(rawGroupId, "A");
 
-      const res: any = await submitMechanicDowntime({
-        headerId: activeBlock.draftHeaderId,
+      const res = await syncBlockShiftSegments({
+        draftHeaderId: activeBlock.draftHeaderId,
+        blockId: activeBlock.id,
         nomorMc: targetMachine,
-        operatorId: watch("operatorId") || "",
-        groupId: rawGroupId,
+        startTime: activeBlock.startTime,
+        endTime: Date.now(),
+        initialShiftGroup: initialShift,
+        initialReporter: activeBlock.initialReporter,
         designId: watch("designId") || "",
-        tanggalProduksi: activeBlock.dateIso || new Date().toISOString().split("T")[0],
+        course: watch("course") || "",
+        pick: watch("pick") || "",
+        rpm: watch("rpm") || "",
         potonganKe: watch("potonganKe") || "",
-        downtimeEvent: draftEvent,
-        createdTime: activeBlock.startTime,
-        isHeartbeat: true,
+        isAutoBlocked: Boolean(activeBlock.isAutoBlocked),
         heartbeatHour: hour,
+        handoffLogs: activeBlock.handoffLogs || [],
+        shiftReports: activeBlock.shiftReports || {},
+        finalize: false,
       });
 
       if (res.alreadyClosed) {
@@ -1241,18 +1708,11 @@ export default function DowntimeTracker({
         return;
       }
 
-      if (res.skipped && res.existingBlock) {
-        setActiveBlock(res.existingBlock);
+      if (res.success && res.block) {
+        setActiveBlock(res.block);
         if (typeof window !== "undefined") {
-          localStorage.setItem(`dji_machine_block_${targetMachine}`, JSON.stringify(res.existingBlock));
+          localStorage.setItem(`dji_machine_block_${targetMachine}`, JSON.stringify(res.block));
         }
-        return;
-      }
-
-      const updated = { ...activeBlock, lastHeartbeatHour: hour };
-      setActiveBlock(updated);
-      if (typeof window !== "undefined") {
-        localStorage.setItem(`dji_machine_block_${targetMachine}`, JSON.stringify(updated));
       }
     } catch (err) {
       console.error(`Gagal mengirim heartbeat update jam ke-${hour}:`, err);
@@ -1286,8 +1746,9 @@ export default function DowntimeTracker({
         if (isCancelled || isCreatingBlockRef.current || !res.success) return;
 
         if (res.block) {
-          // Server punya blokir aktif -> gunakan sebagai sumber kebenaran utama
+          // Server punya blokir aktif -> gunakan sebagai sumber kebenaran utama (kecuali sedang simulasi lokal)
           setActiveBlock((prev: any) => {
+            if (prev?.isSimulatedLocal) return prev;
             // Hindari re-render tak perlu jika data identik
             if (
               prev &&
@@ -1295,7 +1756,8 @@ export default function DowntimeTracker({
               prev.startTime === res.block!.startTime &&
               prev.shift === res.block!.shift &&
               prev.lastHeartbeatHour === res.block!.lastHeartbeatHour &&
-              (prev.handoffLogs?.length || 0) === (res.block!.handoffLogs?.length || 0)
+              (prev.handoffLogs?.length || 0) === (res.block!.handoffLogs?.length || 0) &&
+              Object.keys(prev.shiftReports || {}).length === Object.keys(res.block!.shiftReports || {}).length
             ) {
               return prev;
             }
@@ -1310,15 +1772,15 @@ export default function DowntimeTracker({
               const localParsed = JSON.parse(localRaw);
               if (localParsed?.draftHeaderId) {
                 localStorage.removeItem(`dji_machine_block_${targetMc}`);
-                setActiveBlock(null);
-                setBlockLiveSeconds(0);
+                setActiveBlock((prev: any) => (prev?.isSimulatedLocal ? prev : null));
+                setBlockLiveSeconds((prev) => prev);
               }
             } catch {
               localStorage.removeItem(`dji_machine_block_${targetMc}`);
-              setActiveBlock(null);
+              setActiveBlock((prev: any) => (prev?.isSimulatedLocal ? prev : null));
             }
           } else {
-            setActiveBlock((prev: any) => (prev?.draftHeaderId ? null : prev));
+            setActiveBlock((prev: any) => (prev?.isSimulatedLocal ? prev : prev?.draftHeaderId ? null : prev));
           }
         }
       } catch (err) {
@@ -1356,11 +1818,14 @@ export default function DowntimeTracker({
     let interval: NodeJS.Timeout;
     if (activeBlock && activeBlock.startTime) {
       const updateBlockTicker = () => {
-        const sec = Math.floor((Date.now() - activeBlock.startTime) / 1000);
+        const effectiveNow = activeBlock.isSimulatedLocal
+          ? Date.now() + simExtraHours * 3600 * 1000
+          : Date.now();
+        const sec = Math.floor((effectiveNow - activeBlock.startTime) / 1000);
         setBlockLiveSeconds(sec);
 
         // Jika sudah ada draftHeaderId, jalankan Live Heartbeat Update setiap bertambah 1 jam (jam ke-1, 2, 3, dst)
-        if (activeBlock.draftHeaderId) {
+        if (activeBlock.draftHeaderId && !activeBlock.isSimulatedLocal) {
           const currentHour = Math.floor(sec / 3600);
           const lastHour = typeof activeBlock.lastHeartbeatHour === "number" ? activeBlock.lastHeartbeatHour : 0;
           if (currentHour > lastHour) {
@@ -1375,7 +1840,7 @@ export default function DowntimeTracker({
       setBlockLiveSeconds(0);
     }
     return () => clearInterval(interval);
-  }, [activeBlock]);
+  }, [activeBlock, simExtraHours]);
 
   const handleInitiateBlock = () => {
     if (!targetMc) {
@@ -1511,11 +1976,18 @@ export default function DowntimeTracker({
   const executeCancelBlock = async () => {
     const headerIdToCancel = activeBlock?.draftHeaderId;
     const mcToCancel = targetMc || activeBlock?.nomorMc;
+    const wasSimulated = Boolean(activeBlock?.isSimulatedLocal);
 
     localStorage.removeItem(`dji_machine_block_${mcToCancel}`);
     setActiveBlock(null);
     setBlockLiveSeconds(0);
     setShowConfirmCancelModal(false);
+
+    if (wasSimulated) {
+      setSimExtraHours(0);
+      setShiftReportToast({ type: "info", message: "Simulasi lokal dibatalkan." });
+      return;
+    }
 
     // Sinkronkan pembatalan ke database agar Tablet B / Laptop juga langsung bersih
     try {
@@ -1950,9 +2422,445 @@ export default function DowntimeTracker({
     }
   };
 
+  const buildProblemsFromShiftReport = (rep: MachineBlockShiftReport) => {
+    const acts = Array.isArray(rep.activities) ? rep.activities : [];
+    if (acts.length > 0) {
+      return acts.map((a) => ({
+        kategori: a.kategori || rep.kategori || "D",
+        details: [a.detail],
+        pcsKe: "Semua",
+      }));
+    }
+    return [
+      {
+        kategori: rep.kategori || "D",
+        details: [rep.detail],
+        pcsKe: "Semua",
+      },
+    ];
+  };
+
+  /** Finalizes active machine block (shared by quick unblock & full unblock modal). */
+  const finalizeMachineBlock = async (opts: {
+    problems: any[];
+    durationSec: number;
+    unblockTimeMs: number;
+    opName: string;
+    shiftCode: string;
+    preserveChecklist?: boolean;
+  }) => {
+    if (!activeBlock) return;
+    if (!opts.opName.trim()) {
+      alert(`Pilih nama operator Grup ${opts.shiftCode} yang bertugas menyelesaikan perbaikan terlebih dahulu.`);
+      setIsSavingMechanic(false);
+      return;
+    }
+
+    const unblockTime = opts.unblockTimeMs;
+    const foundOp = resolvedAllOperators.find(
+      (o) => String(o.name || "").trim().toLowerCase() === String(opts.opName || "").trim().toLowerCase()
+    );
+    const targetOpId = foundOp ? String(foundOp.id) : (watch("operatorId") || "");
+    const matchedGroupObj = resolvedGroups.find(
+      (g) => g.name === opts.shiftCode || String(g.id) === opts.shiftCode
+    );
+    const targetGroupIdForForm = matchedGroupObj ? String(matchedGroupObj.id) : opts.shiftCode;
+
+    if (setValue && foundOp) {
+      prevHeaderSyncRef.current = { groupId: targetGroupIdForForm, operatorId: targetOpId };
+      setValue("operatorId", targetOpId, { shouldDirty: true });
+      setValue("groupId", targetGroupIdForForm, { shouldDirty: true });
+    }
+
+    const allBlockLogs: any[] = Array.isArray(activeBlock.handoffLogs) ? activeBlock.handoffLogs : [];
+    const isShiftHandoffEntry = (log: any, idx: number) => {
+      if (idx === 0) return true;
+      if (log?.logType === "PROGRESS") return false;
+      if (log?.logType === "HANDOFF") return true;
+      return String(log?.notes || "").toLowerCase().includes("serah terima");
+    };
+
+    const rawShiftLogs = allBlockLogs.filter((log, idx) => isShiftHandoffEntry(log, idx));
+    const progressLogs = allBlockLogs.filter((log, idx) => !isShiftHandoffEntry(log, idx));
+
+    const shiftLogs: any[] = [];
+    for (const log of rawShiftLogs) {
+      const prevLog = shiftLogs[shiftLogs.length - 1];
+      if (
+        prevLog &&
+        String(prevLog.operatorName || "").trim().toLowerCase() === String(log.operatorName || "").trim().toLowerCase() &&
+        String(prevLog.shift || "").trim().toUpperCase() === String(log.shift || "").trim().toUpperCase()
+      ) {
+        continue;
+      }
+      shiftLogs.push(log);
+    }
+
+    const resolveShiftCode = (rawShift?: string, fallback: "A" | "B" | "C" = "A"): "A" | "B" | "C" => {
+      if (!rawShift) return fallback;
+      const s = String(rawShift).toUpperCase();
+      if (s === "2" || s.includes("B")) return "B";
+      if (s === "3" || s.includes("C")) return "C";
+      if (s === "1" || s.includes("A")) return "A";
+      return fallback;
+    };
+
+    const initialBlockGroup = resolveShiftCode(activeBlock.shift || watch("groupId"), "A");
+    const shiftSegments = getShiftBoundarySegments(activeBlock.startTime, unblockTime, initialBlockGroup);
+
+    if (activeBlock.isSimulatedLocal) {
+      const lastSeg = shiftSegments[shiftSegments.length - 1];
+      const finalOpName = opts.opName || currentOperatorName || activeBlock.initialReporter || "Operator";
+      const finalGroup = resolveShiftCode(opts.shiftCode, lastSeg?.shiftGroup || initialBlockGroup);
+      const lastKey = lastSeg ? `${lastSeg.shiftDate}::${lastSeg.shiftGroup}` : "";
+      const effectiveBlock =
+        opts.preserveChecklist && lastKey && activeBlock.shiftReports?.[lastKey]
+          ? {
+              ...activeBlock,
+              shiftReports: {
+                ...activeBlock.shiftReports,
+                [lastKey]: {
+                  ...activeBlock.shiftReports[lastKey],
+                  operatorName: finalOpName,
+                },
+              },
+            }
+          : activeBlock;
+
+      saveFinalizedSimulatedBatch({
+        activeBlock: effectiveBlock,
+        endTimeMs: unblockTime,
+        designId: watch("designId") || "WLD 7075 AO",
+        potonganKe: watch("potonganKe") || 1,
+        unblockOverride: {
+          operatorName: finalOpName,
+          shiftGroup: finalGroup,
+          problems: opts.problems,
+        },
+      });
+
+      handleCloseModal();
+      setActiveBlock(null);
+      setBlockLiveSeconds(0);
+      setSimExtraHours(0);
+      setIsSavingMechanic(false);
+      setIsUnblockingBlock(false);
+      setDikerjakanOleh("Operator");
+      setNamaPenanganan("");
+      setShiftReportToast({
+        type: "success",
+        message: `[Simulasi] UNBLOCK selesai (${shiftSegments.length} segmen shift). Buka /history untuk melihat hasilnya!`,
+      });
+      return;
+    }
+
+    if (shiftSegments.length > 1 && activeBlock.draftHeaderId) {
+      const lastSeg = shiftSegments[shiftSegments.length - 1];
+      const finalOpName = opts.opName || currentOperatorName || activeBlock.initialReporter || "Operator";
+      const finalGroup = resolveShiftCode(opts.shiftCode, lastSeg.shiftGroup);
+
+      const res = await syncBlockShiftSegments({
+        draftHeaderId: activeBlock.draftHeaderId,
+        blockId: activeBlock.id,
+        nomorMc: watch("nomorMc") || targetMc || "",
+        startTime: activeBlock.startTime,
+        endTime: unblockTime,
+        initialShiftGroup: initialBlockGroup,
+        initialReporter: activeBlock.initialReporter,
+        designId: watch("designId") || "",
+        course: watch("course") || "",
+        pick: watch("pick") || "",
+        rpm: watch("rpm") || "",
+        potonganKe: watch("potonganKe") || "",
+        isAutoBlocked: Boolean(activeBlock.isAutoBlocked),
+        heartbeatHour: activeBlock.lastHeartbeatHour || 1,
+        handoffLogs: allBlockLogs,
+        shiftReports: activeBlock.shiftReports || {},
+        finalize: true,
+        currentShiftOverride: {
+          operatorId: targetOpId || watch("operatorId") || "",
+          operatorName: finalOpName,
+          shiftGroup: finalGroup,
+          problems: opts.problems,
+          notes: `Selesai diperbaiki oleh ${finalOpName} pada Shift ${finalGroup}`,
+          preserveChecklist: Boolean(opts.preserveChecklist),
+        },
+      });
+
+      if (res.alreadyClosed) {
+        alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
+      } else if (!res.success) {
+        alert("Gagal menyelesaikan blokir mesin: " + (res.error || "Unknown error"));
+      }
+    } else if (shiftSegments.length > 1) {
+      for (let i = 0; i < shiftSegments.length; i++) {
+        const seg = shiftSegments[i];
+        const isFirst = i === 0;
+        const isLast = i === shiftSegments.length - 1;
+        const shiftLogsInSeg = shiftLogs.filter(
+          (l) => typeof l.startTime === "number" && l.startTime >= seg.startTime && l.startTime <= seg.endTime
+        );
+        const matchedLog = shiftLogsInSeg.length > 0 ? shiftLogsInSeg[shiftLogsInSeg.length - 1] : null;
+
+        let opName = activeBlock.initialReporter || "Operator";
+        let opShift = seg.shiftGroup;
+        let logOperatorId = "";
+
+        if (matchedLog) {
+          opName = matchedLog.operatorName || opName;
+          opShift = resolveShiftCode(matchedLog.shift, seg.shiftGroup);
+          logOperatorId = matchedLog.operatorId ? String(matchedLog.operatorId) : "";
+        } else if (isLast) {
+          opName = opts.opName || currentOperatorName || opName;
+          opShift = resolveShiftCode(opts.shiftCode, seg.shiftGroup);
+        } else if (isFirst && shiftLogs[0]) {
+          opName = shiftLogs[0].operatorName || opName;
+          opShift = resolveShiftCode(shiftLogs[0].shift, seg.shiftGroup);
+          logOperatorId = shiftLogs[0].operatorId ? String(shiftLogs[0].operatorId) : "";
+        }
+
+        const segProgressNotes = progressLogs
+          .filter((p) => {
+            const pt = p.startTime || 0;
+            return pt >= seg.startTime && (isLast ? pt <= seg.endTime : pt < seg.endTime);
+          })
+          .map((p) => `[${p.timestamp || ""}] ${p.notes}`)
+          .filter(Boolean);
+
+        const baseSegNote = matchedLog?.notes
+          ? matchedLog.notes
+          : isLast
+          ? `Selesai diperbaiki oleh ${opName} pada Shift ${opShift}`
+          : `Porsi perbaikan pada Shift ${opShift} (Auto-Split Jadwal Shift)`;
+
+        const combinedNotes = [
+          baseSegNote,
+          segProgressNotes.length > 0 ? `Progres: ${segProgressNotes.join("; ")}` : null,
+        ]
+          .filter(Boolean)
+          .join(" | ");
+
+        let segProblems = opts.problems;
+        if (!isLast) {
+          const nextSeg = shiftSegments[i + 1];
+          const handoffWithProblem = shiftLogs.find((l) => {
+            if (!Array.isArray(l.previousShiftProblems) || l.previousShiftProblems.length === 0) return false;
+            if (
+              l.previousShift &&
+              l.previousShiftDate &&
+              resolveShiftCode(l.previousShift, seg.shiftGroup) === opShift &&
+              l.previousShiftDate === seg.shiftDate
+            ) {
+              return true;
+            }
+            const lt = typeof l.startTime === "number" ? l.startTime : 0;
+            const windowStart = Math.max(seg.startTime, seg.endTime - 60 * 60 * 1000);
+            const windowEnd = nextSeg ? nextSeg.endTime : unblockTime;
+            return lt >= windowStart && lt <= windowEnd && resolveShiftCode(l.shift, opShift) !== opShift;
+          });
+          if (handoffWithProblem && Array.isArray(handoffWithProblem.previousShiftProblems) && handoffWithProblem.previousShiftProblems.length > 0) {
+            segProblems = handoffWithProblem.previousShiftProblems;
+          }
+        }
+
+        const splitEvent = {
+          id: `split-shift-${Date.now()}-${i}`,
+          durasiDetik: seg.durationSec,
+          pcsKe: "Semua",
+          dikerjakanOleh: `Perbaikan Khusus (${opName})`,
+          problems: segProblems,
+          shift: opShift,
+          notes: combinedNotes,
+          isResolved: true,
+          handoffLogs: allBlockLogs,
+        };
+
+        const segOpObj = resolvedAllOperators.find(
+          (op) =>
+            String(op.name || "").trim().toLowerCase() ===
+            String(opName || "").trim().toLowerCase()
+        );
+        const segOperatorId = segOpObj
+          ? String(segOpObj.id)
+          : logOperatorId
+          ? logOperatorId
+          : isLast
+          ? targetOpId
+          : watch("operatorId") || "";
+
+        const res: any = await submitMechanicDowntime({
+          nomorMc: watch("nomorMc") || "",
+          operatorId: segOperatorId,
+          groupId: opShift,
+          designId: watch("designId") || "",
+          course: watch("course") || "",
+          pick: watch("pick") || "",
+          rpm: watch("rpm") || "",
+          tanggalProduksi: seg.shiftDate,
+          potonganKe: watch("potonganKe") || "",
+          downtimeEvent: splitEvent,
+          createdTime: seg.startTime,
+          headerId: (isFirst && activeBlock?.draftHeaderId) ? activeBlock.draftHeaderId : undefined,
+          isFinalizingBlock: isFirst && Boolean(activeBlock?.draftHeaderId),
+        });
+
+        if (res.alreadyClosed) {
+          alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
+          break;
+        }
+        if (!res.success) {
+          console.error("Error submitting shift-boundary downtime segment:", res.error);
+        }
+      }
+    } else if (shiftLogs.length > 1) {
+      for (let i = 0; i < shiftLogs.length; i++) {
+        const currentLog = shiftLogs[i];
+        const logStart = currentLog.startTime || activeBlock.startTime || (unblockTime - (opts.durationSec || 60) * 1000);
+        const nextTime = (i < shiftLogs.length - 1 && shiftLogs[i + 1]?.startTime) ? shiftLogs[i + 1].startTime : unblockTime;
+        const diff = Math.floor((nextTime - logStart) / 1000);
+        if (i < shiftLogs.length - 1 && (isNaN(diff) || diff <= 0)) {
+          continue;
+        }
+        const segDurationSec = (isNaN(diff) || diff <= 0) ? 1 : diff;
+
+        const segProgressNotes = progressLogs
+          .filter((p) => {
+            const pt = p.startTime || 0;
+            return pt >= logStart && (i === shiftLogs.length - 1 ? pt <= nextTime : pt < nextTime);
+          })
+          .map((p) => `[${p.timestamp || ""}] ${p.notes}`)
+          .filter(Boolean);
+
+        const combinedNotes = [
+          currentLog.notes,
+          segProgressNotes.length > 0 ? `Progres: ${segProgressNotes.join("; ")}` : null,
+        ]
+          .filter(Boolean)
+          .join(" | ");
+
+        const opShift = resolveShiftCode(currentLog.shift, resolveShiftCode(opts.shiftCode || watch("groupId"), "A"));
+        const nextShiftLog = i < shiftLogs.length - 1 ? shiftLogs[i + 1] : null;
+        const segProblems =
+          nextShiftLog && Array.isArray(nextShiftLog.previousShiftProblems) && nextShiftLog.previousShiftProblems.length > 0
+            ? nextShiftLog.previousShiftProblems
+            : opts.problems;
+        const splitEvent = {
+          id: `split-${Date.now()}-${i}`,
+          durasiDetik: segDurationSec,
+          pcsKe: "Semua",
+          dikerjakanOleh: `Perbaikan Khusus (${currentLog.operatorName || "Operator"})`,
+          problems: segProblems,
+          shift: opShift,
+          notes: combinedNotes,
+          isResolved: true,
+          handoffLogs: allBlockLogs,
+        };
+
+        const segOpObj = resolvedAllOperators.find(
+          (op) =>
+            String(op.name || "").trim().toLowerCase() ===
+            String(currentLog.operatorName || "").trim().toLowerCase()
+        );
+        const segOperatorId = segOpObj
+          ? String(segOpObj.id)
+          : currentLog.operatorId
+          ? String(currentLog.operatorId)
+          : watch("operatorId") || "";
+
+        const res: any = await submitMechanicDowntime({
+          nomorMc: watch("nomorMc") || "",
+          operatorId: segOperatorId,
+          groupId: opShift,
+          designId: watch("designId") || "",
+          course: watch("course") || "",
+          pick: watch("pick") || "",
+          rpm: watch("rpm") || "",
+          tanggalProduksi: currentLog.dateIso || getShiftDate(new Date(logStart)),
+          potonganKe: watch("potonganKe") || "",
+          downtimeEvent: splitEvent,
+          createdTime: logStart,
+          headerId: (i === 0 && activeBlock?.draftHeaderId) ? activeBlock.draftHeaderId : undefined,
+          isFinalizingBlock: i === 0 && Boolean(activeBlock?.draftHeaderId),
+        });
+
+        if (res.alreadyClosed) {
+          alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
+          break;
+        }
+        if (!res.success) {
+          console.error("Error submitting split downtime segment:", res.error);
+        }
+      }
+    } else {
+      const singleShiftProgressNotes = progressLogs
+        .map((p) => `[${p.timestamp || ""}] ${p.notes}`)
+        .filter(Boolean);
+      const baseSingleNote =
+        (fields[editingIndex!] as any)?.notes || "Perbaikan Khusus / Block Mesin Selesai";
+      const combinedSingleNote =
+        singleShiftProgressNotes.length > 0
+          ? `${baseSingleNote} | Progres: ${singleShiftProgressNotes.join("; ")}`
+          : baseSingleNote;
+
+      const finalEvent = {
+        id: (fields[editingIndex!] as any)?.id || `evt-${Date.now()}`,
+        durasiDetik: opts.durationSec,
+        pcsKe: "Semua",
+        dikerjakanOleh: `Perbaikan Khusus (${opts.opName || activeBlock.initialReporter || "Operator"})`,
+        problems: opts.problems,
+        shift: opts.shiftCode || watch("groupId") || "A",
+        notes: combinedSingleNote,
+        isResolved: true,
+        handoffLogs: activeBlock?.handoffLogs || undefined,
+      };
+
+      const res: any = await submitMechanicDowntime({
+        nomorMc: watch("nomorMc") || "",
+        operatorId: targetOpId || watch("operatorId") || "",
+        groupId: opts.shiftCode || watch("groupId") || "",
+        designId: watch("designId") || "",
+        course: watch("course") || "",
+        pick: watch("pick") || "",
+        rpm: watch("rpm") || "",
+        tanggalProduksi: watch("tanggalProduksi") || "",
+        potonganKe: watch("potonganKe") || "",
+        downtimeEvent: finalEvent,
+        createdTime: activeBlock?.startTime || undefined,
+        headerId: activeBlock?.draftHeaderId || undefined,
+        isFinalizingBlock: Boolean(activeBlock?.draftHeaderId),
+      });
+
+      if (res.alreadyClosed) {
+        alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
+      } else if (!res.success) {
+        alert("Gagal mengirim downtime khusus: " + res.error);
+      }
+    }
+
+    handleCloseModal();
+    localStorage.removeItem(`dji_machine_block_${targetMc}`);
+    setActiveBlock(null);
+    if (unresolvedDowntime) {
+      setUnresolvedDowntime(null);
+      localStorage.removeItem("dji_unresolved_downtime");
+    }
+    setIsTimerRunning(false);
+    setTimerStartRef(null);
+    setLiveTimerSeconds(0);
+    accumulatedSecRef.current = 0;
+    setTempDuration(0);
+    localStorage.removeItem("dji_active_downtime_start");
+    setIsSavingMechanic(false);
+    setIsUnblockingBlock(false);
+    setDikerjakanOleh("Operator");
+    setNamaPenanganan("");
+  };
+
   const handleUnblockMachine = () => {
     if (!activeBlock) return;
-    const now = Date.now();
+    const now = activeBlock.isSimulatedLocal
+      ? Date.now() + simExtraHours * 3600 * 1000
+      : Date.now();
     const durationSec = Math.max(1, Math.floor((now - activeBlock.startTime) / 1000));
     setTempDuration(durationSec);
     setFrozenUnblockTimestamp(now);
@@ -1960,29 +2868,121 @@ export default function DowntimeTracker({
     setIsUnblockingBlock(true);
 
     const logs: any[] = Array.isArray(activeBlock.handoffLogs) ? activeBlock.handoffLogs : [];
-    const lastHandoffLog = [...logs].reverse().find((l, idx) => l?.logType === "HANDOFF" || idx === logs.length - 1);
+    const explicitHandoffLog = [...logs].reverse().find((l) => l?.logType === "HANDOFF");
     const rawGroupId = watch("groupId") ? String(watch("groupId")) : "";
     const curGrpObj = resolvedGroups.find(
       (g) => String(g.id) === rawGroupId || g.name === rawGroupId
     );
-    const shiftName = getShiftName(now);
-    const fallbackShiftGroup = shiftName === "Shift 1" ? "A" : shiftName === "Shift 2" ? "B" : "C";
-    const activeShiftLetter =
-      lastHandoffLog?.shift ||
-      curGrpObj?.name ||
-      activeBlock.shift ||
-      fallbackShiftGroup;
+    const initBlkGrp = normalizeBlockShiftGroup(activeBlock.shift || curGrpObj?.name, "A");
+    const segs = getShiftBoundarySegments(activeBlock.startTime, Math.max(now, activeBlock.startTime + 60_000), initBlkGrp);
+    const lastSeg = segs[segs.length - 1];
+    const targetShiftGroup = lastSeg?.shiftGroup || initBlkGrp;
+    const lastSegKey = lastSeg ? `${lastSeg.shiftDate}::${lastSeg.shiftGroup}` : "";
+    const lastSegReport = lastSegKey ? activeBlock.shiftReports?.[lastSegKey] : undefined;
 
-    const activeOpName =
-      lastHandoffLog?.operatorName ||
-      currentOperatorName ||
-      activeBlock.initialReporter ||
-      (resolvedAllOperators && resolvedAllOperators[0]?.name) ||
-      "Operator";
+    let activeShiftLetter: string = targetShiftGroup;
+    let activeOpName = "";
+
+    if (segs.length > 1) {
+      // Sudah melewati pergantian shift: jangan pernah otomatis menempelkan nama operator shift sebelumnya
+      if (lastSegReport?.operatorName) {
+        activeOpName = lastSegReport.operatorName;
+      } else if (explicitHandoffLog?.shift === targetShiftGroup && explicitHandoffLog?.operatorName) {
+        activeOpName = explicitHandoffLog.operatorName;
+      } else if (curGrpObj?.name === targetShiftGroup && currentOperatorName) {
+        activeOpName = currentOperatorName;
+      } else {
+        activeOpName = "";
+      }
+    } else {
+      const shiftName = getShiftName(now);
+      const fallbackShiftGroup = shiftName === "Shift 1" ? "A" : shiftName === "Shift 2" ? "B" : "C";
+      activeShiftLetter =
+        explicitHandoffLog?.shift ||
+        curGrpObj?.name ||
+        activeBlock.shift ||
+        fallbackShiftGroup;
+      activeOpName =
+        lastSegReport?.operatorName ||
+        explicitHandoffLog?.operatorName ||
+        currentOperatorName ||
+        activeBlock.initialReporter ||
+        "";
+    }
 
     setUnblockShift(activeShiftLetter);
     setUnblockOperatorName(activeOpName);
 
+    const isLastShiftFilled = Boolean(lastSegReport && lastSegReport.operatorName && lastSegReport.detail);
+    if (isLastShiftFilled && lastSegReport) {
+      const missingPrev = segs
+        .slice(0, -1)
+        .filter((s) => !activeBlock.shiftReports?.[`${s.shiftDate}::${s.shiftGroup}`]).length;
+      const typedRep = lastSegReport as MachineBlockShiftReport;
+      const summary =
+        Array.isArray(typedRep.activities) && typedRep.activities.length > 1
+          ? typedRep.activities
+              .map((a) => `[${a.kategori}] ${a.detail}`)
+              .join(" • ")
+          : `[${typedRep.kategori}] ${typedRep.detail}`;
+      setQuickUnblockShiftKey(lastSegKey);
+      setQuickUnblockMissingPrevCount(missingPrev);
+      setQuickUnblockSummaryText(summary);
+      setShowQuickUnblockModal(true);
+      return;
+    }
+
+    setShowModal(true);
+  };
+
+  const executeQuickUnblock = async () => {
+    if (!activeBlock || isSavingMechanic) return;
+    const rep = quickUnblockShiftKey ? activeBlock.shiftReports?.[quickUnblockShiftKey] : undefined;
+    if (!rep) {
+      setShowQuickUnblockModal(false);
+      setShowModal(true);
+      return;
+    }
+    try {
+      setIsSavingMechanic(true);
+      await finalizeMachineBlock({
+        problems: buildProblemsFromShiftReport(rep),
+        durationSec: tempDuration,
+        unblockTimeMs:
+          frozenUnblockTimestamp ||
+          (activeBlock.isSimulatedLocal ? Date.now() + simExtraHours * 3600 * 1000 : Date.now()),
+        opName: unblockOperatorName,
+        shiftCode: normalizeBlockShiftGroup(unblockShift, "A"),
+        preserveChecklist: true,
+      });
+    } catch (err) {
+      console.error("Gagal menyelesaikan unblock mesin:", err);
+      alert("Gagal mengirim downtime khusus.");
+    } finally {
+      setIsSavingMechanic(false);
+    }
+  };
+
+  const handleSwitchQuickUnblockToFullModal = () => {
+    const rep = (quickUnblockShiftKey ? activeBlock?.shiftReports?.[quickUnblockShiftKey] : undefined) as
+      | MachineBlockShiftReport
+      | undefined;
+    if (rep) {
+      const acts = Array.isArray(rep.activities) && rep.activities.length > 0
+        ? rep.activities
+        : [{ id: "0", kategori: rep.kategori || "D", detail: rep.detail, startTimeMs: Date.now() }];
+      const cats: string[] = [];
+      const detMap: Record<string, string[]> = {};
+      acts.forEach((a) => {
+        const cid = a.kategori || "D";
+        if (!cats.includes(cid)) cats.push(cid);
+        if (!detMap[cid]) detMap[cid] = [];
+        if (a.detail && !detMap[cid].includes(a.detail)) detMap[cid].push(a.detail);
+      });
+      setSelectedCategories(cats);
+      setSelectedDetails(detMap);
+    }
+    setShowQuickUnblockModal(false);
     setShowModal(true);
   };
 
@@ -2308,6 +3308,7 @@ export default function DowntimeTracker({
     setIsSavingEvent(false);
     setIsSavingMechanic(false);
     setShowModal(false);
+    setShowQuickUnblockModal(false);
     setShowGagalCacatModal(false);
     setEditingIndex(null);
     setTempDuration(0);
@@ -3276,337 +4277,19 @@ export default function DowntimeTracker({
         setIsSavingMechanic(true);
         try {
           if (activeBlock) {
-            const unblockTime = frozenUnblockTimestamp || (activeBlock.startTime ? activeBlock.startTime + (tempDuration * 1000) : Date.now());
-            const foundOp = resolvedAllOperators.find(
-              (o) => String(o.name || "").trim().toLowerCase() === String(unblockOperatorName || "").trim().toLowerCase()
-            );
-            const targetOpId = foundOp ? String(foundOp.id) : (watch("operatorId") || "");
-            const matchedGroupObj = resolvedGroups.find(
-              (g) => g.name === unblockShift || String(g.id) === unblockShift
-            );
-            const targetGroupIdForForm = matchedGroupObj ? String(matchedGroupObj.id) : unblockShift;
-
-            if (setValue && foundOp) {
-              prevHeaderSyncRef.current = { groupId: targetGroupIdForForm, operatorId: targetOpId };
-              setValue("operatorId", targetOpId, { shouldDirty: true });
-              setValue("groupId", targetGroupIdForForm, { shouldDirty: true });
-            }
-
-            // Pisahkan log Serah Terima Shift (yang memotong durasi) vs Catat Progres (murni catatan kronologi)
-            const allBlockLogs: any[] = Array.isArray(activeBlock.handoffLogs) ? activeBlock.handoffLogs : [];
-            const isShiftHandoffEntry = (log: any, idx: number) => {
-              if (idx === 0) return true;
-              if (log?.logType === "PROGRESS") return false;
-              if (log?.logType === "HANDOFF") return true;
-              return String(log?.notes || "").toLowerCase().includes("serah terima");
-            };
-
-            const rawShiftLogs = allBlockLogs.filter((log, idx) => isShiftHandoffEntry(log, idx));
-            const progressLogs = allBlockLogs.filter((log, idx) => !isShiftHandoffEntry(log, idx));
-
-            // Gabungkan log serah terima berurutan dengan operator & shift yang sama agar tidak menjadi laporan ganda
-            const shiftLogs: any[] = [];
-            for (const log of rawShiftLogs) {
-              const prevLog = shiftLogs[shiftLogs.length - 1];
-              if (
-                prevLog &&
-                String(prevLog.operatorName || "").trim().toLowerCase() === String(log.operatorName || "").trim().toLowerCase() &&
-                String(prevLog.shift || "").trim().toUpperCase() === String(log.shift || "").trim().toUpperCase()
-              ) {
-                continue;
-              }
-              shiftLogs.push(log);
-            }
-
-            // Hybrid Shift-Boundary + Handoff Split:
-            // Selalu potong durasi mengikuti batas resmi jam shift pabrik (07:10, 15:10, 23:10 WIB),
-            // lalu cocokkan penanggung jawab (operator & grup) dari shiftLogs pada slot shift masing-masing.
-            // Jadi jika operator shift berikutnya telat menekan Serah Terima Shift (misal baru klik jam 22:00),
-            // porsi 15:10 - 22:00 tetap adil masuk ke Shift 2, bukan membebani Shift 1.
-            const shiftSegments = getShiftBoundarySegments(activeBlock.startTime, unblockTime);
-
-            const resolveShiftCode = (rawShift?: string, fallback: "A" | "B" | "C" = "A"): "A" | "B" | "C" => {
-              if (!rawShift) return fallback;
-              const s = String(rawShift).toUpperCase();
-              if (s === "2" || s.includes("B")) return "B";
-              if (s === "3" || s.includes("C")) return "C";
-              if (s === "1" || s.includes("A")) return "A";
-              return fallback;
-            };
-
-            if (shiftSegments.length > 1) {
-              // Skenario Lintas Shift: Potong presisi di batas 07:10 / 15:10 / 23:10 WIB
-              for (let i = 0; i < shiftSegments.length; i++) {
-                const seg = shiftSegments[i];
-                const isFirst = i === 0;
-                const isLast = i === shiftSegments.length - 1;
-
-                // Cari log serah terima shift yang terjadi di dalam rentang slot shift ini
-                const shiftLogsInSeg = shiftLogs.filter(
-                  (l) => typeof l.startTime === "number" && l.startTime >= seg.startTime && l.startTime <= seg.endTime
-                );
-                const matchedLog = shiftLogsInSeg.length > 0 ? shiftLogsInSeg[shiftLogsInSeg.length - 1] : null;
-
-                let opName = activeBlock.initialReporter || "Operator";
-                let opShift = seg.shiftGroup;
-                let logOperatorId = "";
-
-                if (matchedLog) {
-                  opName = matchedLog.operatorName || opName;
-                  opShift = resolveShiftCode(matchedLog.shift, seg.shiftGroup);
-                  logOperatorId = matchedLog.operatorId ? String(matchedLog.operatorId) : "";
-                } else if (isLast) {
-                  opName = unblockOperatorName || currentOperatorName || opName;
-                  opShift = resolveShiftCode(unblockShift, seg.shiftGroup);
-                } else if (isFirst && shiftLogs[0]) {
-                  opName = shiftLogs[0].operatorName || opName;
-                  opShift = resolveShiftCode(shiftLogs[0].shift, seg.shiftGroup);
-                  logOperatorId = shiftLogs[0].operatorId ? String(shiftLogs[0].operatorId) : "";
-                }
-
-                // Gabungkan catatan progres yang terjadi di dalam rentang slot shift ini
-                const segProgressNotes = progressLogs
-                  .filter((p) => {
-                    const pt = p.startTime || 0;
-                    return pt >= seg.startTime && (isLast ? pt <= seg.endTime : pt < seg.endTime);
-                  })
-                  .map((p) => `[${p.timestamp || ""}] ${p.notes}`)
-                  .filter(Boolean);
-
-                const baseSegNote = matchedLog?.notes
-                  ? matchedLog.notes
-                  : isLast
-                  ? `Selesai diperbaiki oleh ${opName} pada Shift ${opShift}`
-                  : `Porsi perbaikan pada Shift ${opShift} (Auto-Split Jadwal Shift)`;
-
-                const combinedNotes = [
-                  baseSegNote,
-                  segProgressNotes.length > 0 ? `Progres: ${segProgressNotes.join("; ")}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" | ");
-
-                // Tentukan jenis masalah khusus untuk segmen shift ini:
-                // Jika pada saat Serah Terima Shift setelah/keluar dari segmen ini operator mencatat
-                // masalah khusus (misal Turun Benang / Naik Beam), gunakan masalah tersebut untuk segmen ini!
-                let segProblems = problems;
-                if (!isLast) {
-                  const nextSeg = shiftSegments[i + 1];
-                  const handoffWithProblem = shiftLogs.find((l) => {
-                    if (!Array.isArray(l.previousShiftProblems) || l.previousShiftProblems.length === 0) return false;
-                    // 1. Cocok langsung dengan previousShift + previousShiftDate yang tersimpan di log
-                    if (
-                      l.previousShift &&
-                      l.previousShiftDate &&
-                      resolveShiftCode(l.previousShift, seg.shiftGroup) === opShift &&
-                      l.previousShiftDate === seg.shiftDate
-                    ) {
-                      return true;
-                    }
-                    // 2. Fallback berbasis waktu: log serah terima terjadi menjelang akhir segmen ini atau di dalam segmen berikutnya
-                    const lt = typeof l.startTime === "number" ? l.startTime : 0;
-                    const windowStart = Math.max(seg.startTime, seg.endTime - 60 * 60 * 1000);
-                    const windowEnd = nextSeg ? nextSeg.endTime : unblockTime;
-                    return lt >= windowStart && lt <= windowEnd && resolveShiftCode(l.shift, opShift) !== opShift;
-                  });
-                  if (handoffWithProblem && Array.isArray(handoffWithProblem.previousShiftProblems) && handoffWithProblem.previousShiftProblems.length > 0) {
-                    segProblems = handoffWithProblem.previousShiftProblems;
-                  }
-                }
-
-                const splitEvent = {
-                  id: `split-shift-${Date.now()}-${i}`,
-                  durasiDetik: seg.durationSec,
-                  pcsKe: "Semua",
-                  dikerjakanOleh: `Perbaikan Khusus (${opName})`,
-                  problems: segProblems,
-                  shift: opShift,
-                  notes: combinedNotes,
-                  isResolved: true,
-                  handoffLogs: allBlockLogs,
-                };
-
-                const segOpObj = resolvedAllOperators.find(
-                  (op) =>
-                    String(op.name || "").trim().toLowerCase() ===
-                    String(opName || "").trim().toLowerCase()
-                );
-                const segOperatorId = segOpObj
-                  ? String(segOpObj.id)
-                  : logOperatorId
-                  ? logOperatorId
-                  : isLast
-                  ? targetOpId
-                  : watch("operatorId") || "";
-
-                const res: any = await submitMechanicDowntime({
-                  nomorMc: watch("nomorMc") || "",
-                  operatorId: segOperatorId,
-                  groupId: opShift,
-                  designId: watch("designId") || "",
-                  course: watch("course") || "",
-                  pick: watch("pick") || "",
-                  rpm: watch("rpm") || "",
-                  tanggalProduksi: seg.shiftDate,
-                  potonganKe: watch("potonganKe") || "",
-                  downtimeEvent: splitEvent,
-                  createdTime: seg.startTime,
-                  headerId: (isFirst && activeBlock?.draftHeaderId) ? activeBlock.draftHeaderId : undefined,
-                  isFinalizingBlock: isFirst && Boolean(activeBlock?.draftHeaderId),
-                });
-
-                if (res.alreadyClosed) {
-                  alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
-                  break;
-                }
-                if (!res.success) {
-                  console.error("Error submitting shift-boundary downtime segment:", res.error);
-                }
-              }
-            } else if (shiftLogs.length > 1) {
-              // Skenario Dalam 1 Shift yang Sama tapi ada Serah Terima Operator Berbeda
-              for (let i = 0; i < shiftLogs.length; i++) {
-                const currentLog = shiftLogs[i];
-                const logStart = currentLog.startTime || activeBlock.startTime || (unblockTime - (tempDuration || 60) * 1000);
-                const nextTime = (i < shiftLogs.length - 1 && shiftLogs[i + 1]?.startTime) ? shiftLogs[i + 1].startTime : unblockTime;
-                const diff = Math.floor((nextTime - logStart) / 1000);
-                if (i < shiftLogs.length - 1 && (isNaN(diff) || diff <= 0)) {
-                  continue;
-                }
-                const segDurationSec = (isNaN(diff) || diff <= 0) ? 1 : diff;
-
-                const segProgressNotes = progressLogs
-                  .filter((p) => {
-                    const pt = p.startTime || 0;
-                    return pt >= logStart && (i === shiftLogs.length - 1 ? pt <= nextTime : pt < nextTime);
-                  })
-                  .map((p) => `[${p.timestamp || ""}] ${p.notes}`)
-                  .filter(Boolean);
-
-                const combinedNotes = [
-                  currentLog.notes,
-                  segProgressNotes.length > 0 ? `Progres: ${segProgressNotes.join("; ")}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" | ");
-
-                const opShift = resolveShiftCode(currentLog.shift, resolveShiftCode(unblockShift || watch("groupId"), "A"));
-                const nextShiftLog = i < shiftLogs.length - 1 ? shiftLogs[i + 1] : null;
-                const segProblems =
-                  nextShiftLog && Array.isArray(nextShiftLog.previousShiftProblems) && nextShiftLog.previousShiftProblems.length > 0
-                    ? nextShiftLog.previousShiftProblems
-                    : problems;
-                const splitEvent = {
-                  id: `split-${Date.now()}-${i}`,
-                  durasiDetik: segDurationSec,
-                  pcsKe: "Semua",
-                  dikerjakanOleh: `Perbaikan Khusus (${currentLog.operatorName || "Operator"})`,
-                  problems: segProblems,
-                  shift: opShift,
-                  notes: combinedNotes,
-                  isResolved: true,
-                  handoffLogs: allBlockLogs,
-                };
-
-                const segOpObj = resolvedAllOperators.find(
-                  (op) =>
-                    String(op.name || "").trim().toLowerCase() ===
-                    String(currentLog.operatorName || "").trim().toLowerCase()
-                );
-                const segOperatorId = segOpObj
-                  ? String(segOpObj.id)
-                  : currentLog.operatorId
-                  ? String(currentLog.operatorId)
-                  : watch("operatorId") || "";
-
-                const res: any = await submitMechanicDowntime({
-                  nomorMc: watch("nomorMc") || "",
-                  operatorId: segOperatorId,
-                  groupId: opShift,
-                  designId: watch("designId") || "",
-                  course: watch("course") || "",
-                  pick: watch("pick") || "",
-                  rpm: watch("rpm") || "",
-                  tanggalProduksi: currentLog.dateIso || getShiftDate(new Date(logStart)),
-                  potonganKe: watch("potonganKe") || "",
-                  downtimeEvent: splitEvent,
-                  createdTime: logStart,
-                  headerId: (i === 0 && activeBlock?.draftHeaderId) ? activeBlock.draftHeaderId : undefined,
-                  isFinalizingBlock: i === 0 && Boolean(activeBlock?.draftHeaderId),
-                });
-
-                if (res.alreadyClosed) {
-                  alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
-                  break;
-                }
-                if (!res.success) {
-                  console.error("Error submitting split downtime segment:", res.error);
-                }
-              }
-            } else {
-              // Satu segmen (dalam 1 shift yang sama & 1 operator) — gabungkan catatan progres jika ada tanpa memotong laporan
-                const singleShiftProgressNotes = progressLogs
-                  .map((p) => `[${p.timestamp || ""}] ${p.notes}`)
-                  .filter(Boolean);
-                const baseSingleNote =
-                  (fields[editingIndex!] as any)?.notes || "Perbaikan Khusus / Block Mesin Selesai";
-                const combinedSingleNote =
-                  singleShiftProgressNotes.length > 0
-                    ? `${baseSingleNote} | Progres: ${singleShiftProgressNotes.join("; ")}`
-                    : baseSingleNote;
-
-                const finalEvent = {
-                  id: (fields[editingIndex!] as any)?.id || `evt-${Date.now()}`,
-                  durasiDetik: tempDuration,
-                  pcsKe: "Semua",
-                  dikerjakanOleh: `Perbaikan Khusus (${unblockOperatorName || activeBlock.initialReporter || "Operator"})`,
-                  problems: problems,
-                  shift: unblockShift || watch("groupId") || "A",
-                  notes: combinedSingleNote,
-                  isResolved: true,
-                  handoffLogs: activeBlock?.handoffLogs || undefined,
-                };
-
-                const res: any = await submitMechanicDowntime({
-                  nomorMc: watch("nomorMc") || "",
-                  operatorId: targetOpId || watch("operatorId") || "",
-                  groupId: unblockShift || watch("groupId") || "",
-                  designId: watch("designId") || "",
-                  course: watch("course") || "",
-                  pick: watch("pick") || "",
-                  rpm: watch("rpm") || "",
-                  tanggalProduksi: watch("tanggalProduksi") || "",
-                  potonganKe: watch("potonganKe") || "",
-                  downtimeEvent: finalEvent,
-                  createdTime: activeBlock?.startTime || undefined,
-                  headerId: activeBlock?.draftHeaderId || undefined,
-                  isFinalizingBlock: Boolean(activeBlock?.draftHeaderId),
-                });
-
-                if (res.alreadyClosed) {
-                  alert(res.error || "Perbaikan mesin ini sudah diselesaikan atau dibatalkan dari perangkat lain.");
-                } else if (!res.success) {
-                  alert("Gagal mengirim downtime khusus: " + res.error);
-                }
-            }
-
-            handleCloseModal();
-            localStorage.removeItem(`dji_machine_block_${targetMc}`);
-            setActiveBlock(null);
-            if (unresolvedDowntime) {
-              setUnresolvedDowntime(null);
-              localStorage.removeItem("dji_unresolved_downtime");
-            }
-            setIsTimerRunning(false);
-            setTimerStartRef(null);
-            setLiveTimerSeconds(0);
-            accumulatedSecRef.current = 0;
-            setTempDuration(0);
-            localStorage.removeItem("dji_active_downtime_start");
-            setIsSavingMechanic(false);
-            setIsUnblockingBlock(false);
-            setDikerjakanOleh("Operator");
-            setNamaPenanganan("");
+            const unblockTime =
+              frozenUnblockTimestamp ||
+              (activeBlock.startTime
+                ? activeBlock.startTime + tempDuration * 1000
+                : Date.now());
+            await finalizeMachineBlock({
+              problems,
+              durationSec: tempDuration,
+              unblockTimeMs: unblockTime,
+              opName: unblockOperatorName,
+              shiftCode: unblockShift || watch("groupId") || "A",
+              preserveChecklist: false,
+            });
             return;
           }
         } catch (err) {
@@ -3794,6 +4477,24 @@ export default function DowntimeTracker({
                 >
                   <Lock className="w-4 h-4" /> Block Mesin
                 </button>
+
+                {isLocalDev && (
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSimPasswordInput("");
+                        setSimPasswordError(null);
+                        setShowSimPasswordModal(true);
+                      }}
+                      className="inline-flex items-center gap-1 py-1 px-2.5 rounded-lg border border-dashed border-violet-300/80 bg-violet-50/80 hover:bg-violet-100 text-violet-700 font-bold text-[10px] transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                      title="Mode simulasi browser (aman untuk penyuluhan, tidak mengubah database)"
+                    >
+                      <Zap className="w-3 h-3 shrink-0" />
+                      <span>Simulasi</span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               /* Banner Active Block Mesin (Multi Shift) - Minimalist & Sleek */
@@ -3870,6 +4571,57 @@ export default function DowntimeTracker({
                   </div>
                 </div>
 
+                {/* Simulation Banner + Manual Time Advance */}
+                {activeBlock.isSimulatedLocal && (
+                  <div className="p-2.5 rounded-2xl bg-violet-50 border border-violet-300 text-violet-900 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-extrabold">
+                      <span className="inline-flex items-center gap-1 min-w-0">
+                        <Zap className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                        <span className="leading-tight">SIMULASI (Aman, Tidak Masuk DB)</span>
+                      </span>
+                      <span className="font-mono text-[9.5px] bg-violet-200/80 text-violet-900 px-1.5 py-0.5 rounded-md tabular-nums whitespace-nowrap shrink-0">
+                        {new Date(Date.now() + simExtraHours * 3600 * 1000).toLocaleString("id-ID", {
+                          day: "2-digit",
+                          month: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          timeZone: "Asia/Jakarta",
+                        })}{" "}
+                        WIB
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[1, 4, 8, 24].map((hrs) => (
+                        <button
+                          key={hrs}
+                          type="button"
+                          onClick={() => handleAdvanceSimulationHours(hrs)}
+                          className="px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-black text-[10px] transition-all active:scale-95 cursor-pointer"
+                        >
+                          +{hrs} Jam
+                        </button>
+                      ))}
+                      <div className="flex items-center gap-1 ml-auto">
+                        <input
+                          type="number"
+                          min={1}
+                          max={240}
+                          value={simCustomHoursInput}
+                          onChange={(e) => setSimCustomHoursInput(e.target.value)}
+                          className="w-12 px-1.5 py-1 rounded-lg border border-violet-300 bg-white text-[10px] font-bold text-slate-800 text-center"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAdvanceSimulationHours(parseFloat(simCustomHoursInput))}
+                          className="px-2 py-1 rounded-lg bg-white hover:bg-violet-100 border border-violet-300 text-violet-800 font-extrabold text-[10px] transition-all active:scale-95 cursor-pointer"
+                        >
+                          +Jam
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Auto-Block Info Notice */}
                 {activeBlock.isAutoBlocked && (
                   <div
@@ -3882,10 +4634,165 @@ export default function DowntimeTracker({
                   >
                     <Info className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
                     <p className="flex-1">
-                      <strong>Auto-Block Aktif:</strong> Mesin otomatis diblokir karena berhenti &gt; 1 jam. Draft laporan telah dikirim ke sistem. Silakan klik <strong>UNBLOCK MESIN</strong> setelah perbaikan selesai untuk mengonfirmasi jenis masalah aktual.
+                      <strong>Auto-Block Aktif:</strong> Tiap shift cukup isi baris shift-nya sendiri di checklist bawah, lalu klik <strong>UNBLOCK MESIN</strong> saat mesin siap jalan lagi.
                     </p>
                   </div>
                 )}
+
+                {/* Self-Report Checklist Per Shift */}
+                {(() => {
+                  const initGrp = normalizeBlockShiftGroup(activeBlock.shift || watch("groupId"), "A");
+                  const effectiveNow = activeBlock.isSimulatedLocal
+                    ? Date.now() + simExtraHours * 3600 * 1000
+                    : Date.now();
+                  const nowRef = Math.max(effectiveNow, (activeBlock.startTime || Date.now()) + 60 * 1000);
+                  const segs = getShiftBoundarySegments(activeBlock.startTime, nowRef, initGrp);
+                  if (segs.length === 0) return null;
+                  const reportsMap: Record<string, MachineBlockShiftReport> = activeBlock.shiftReports || {};
+                  const filledCount = segs.filter((s) => Boolean(reportsMap[`${s.shiftDate}::${s.shiftGroup}`])).length;
+
+                  return (
+                    <div
+                      className={cn(
+                        "rounded-2xl p-2.5 border space-y-1.5 transition-colors",
+                        isDark ? "bg-slate-950/90 border-slate-800" : "bg-white border-slate-200"
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div
+                          className={cn(
+                            "flex items-center gap-1.5 text-[9px] font-extrabold uppercase tracking-wider whitespace-nowrap",
+                            isDark ? "text-slate-300" : "text-slate-700"
+                          )}
+                        >
+                          <ClipboardList className="w-3 h-3 text-sky-500 shrink-0" />
+                          <span>Checklist Shift ({filledCount}/{segs.length})</span>
+                        </div>
+                        <span className={cn("text-[9px] font-bold whitespace-nowrap", isDark ? "text-slate-400" : "text-slate-500")}>
+                          Isi shift sendiri
+                        </span>
+                      </div>
+                      <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar pr-0.5">
+                        {segs.map((seg, idx) => {
+                          const key = `${seg.shiftDate}::${seg.shiftGroup}`;
+                          const rep = reportsMap[key];
+                          const isCurrent = idx === segs.length - 1;
+                          const shortDate = seg.shiftDate.split("-").reverse().slice(0, 2).join("/");
+                          return (
+                            <div
+                              key={key}
+                              className={cn(
+                                "px-2.5 py-2 rounded-xl border flex flex-col gap-1.5 text-[10px]",
+                                rep
+                                  ? isDark
+                                    ? "bg-emerald-950/30 border-emerald-800/70 text-emerald-100"
+                                    : "bg-emerald-50/70 border-emerald-200 text-slate-800"
+                                  : isDark
+                                    ? "bg-amber-950/20 border-amber-800/60 text-amber-100"
+                                    : "bg-amber-50/70 border-amber-200 text-slate-800"
+                              )}
+                            >
+                              {/* Baris 1: Tanggal & Grup di kiri, tombol aksi di kanan */}
+                              <div className="flex items-center justify-between gap-2 min-w-0">
+                                <div className="flex items-center gap-1.5 font-extrabold text-[9.5px] min-w-0 flex-wrap">
+                                  <span className="tabular-nums whitespace-nowrap shrink-0">{shortDate}</span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[8.5px] whitespace-nowrap shrink-0">
+                                    Grup {seg.shiftGroup}
+                                  </span>
+                                  {isCurrent && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[8px] whitespace-nowrap shrink-0">
+                                      Sekarang
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isCurrent && rep && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenShiftReportModal(seg, { appendNewActivity: true })
+                                      }
+                                      className="px-2 py-0.5 rounded-lg text-[9.5px] font-extrabold bg-sky-50 hover:bg-sky-100 text-[#0070bc] border border-sky-200 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                                      title="Tambah kegiatan berikutnya di shift berjalan"
+                                    >
+                                      + Tambah
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenShiftReportModal(seg)}
+                                    className={cn(
+                                      "px-2 py-0.5 rounded-lg text-[9.5px] font-extrabold transition-all active:scale-95 cursor-pointer whitespace-nowrap",
+                                      rep
+                                        ? isDark
+                                          ? "bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                                          : "bg-white hover:bg-slate-100 text-slate-700 border border-slate-200"
+                                        : "bg-[#0070bc] hover:bg-[#005a99] text-white shadow-xs"
+                                    )}
+                                  >
+                                    {rep ? "Edit" : "+ Isi"}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Baris 2: Operator & status */}
+                              <div className="flex items-center gap-1.5 font-extrabold text-[10px] min-w-0">
+                                {rep ? (
+                                  <>
+                                    <span className="text-emerald-700 dark:text-emerald-400 truncate">
+                                      {rep.operatorName}
+                                    </span>
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[8px] font-black whitespace-nowrap shrink-0">
+                                      <CheckCircle2 className="w-2.5 h-2.5" />
+                                      Terisi
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-amber-600 dark:text-amber-400 text-[9.5px]">
+                                    Belum diisi
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Baris 3: Rincian kendala / daftar kegiatan */}
+                              {rep && (
+                                Array.isArray(rep.activities) && rep.activities.length > 1 ? (
+                                  <div className="space-y-0.5 min-w-0">
+                                    {rep.activities.map((act, aIdx) => (
+                                      <p
+                                        key={act.id || aIdx}
+                                        className={cn(
+                                          "text-[9px] font-medium truncate",
+                                          isDark ? "text-slate-300" : "text-slate-600"
+                                        )}
+                                        title={`${formatEpochToWibHm(aIdx === 0 ? seg.startTime : act.startTimeMs)} [${act.kategori}] ${act.detail}`}
+                                      >
+                                        <span className="font-bold text-slate-500 tabular-nums mr-1">
+                                          {formatEpochToWibHm(aIdx === 0 ? seg.startTime : act.startTimeMs)}
+                                        </span>
+                                        <span className="font-extrabold text-[#0070bc]">[{act.kategori}]</span> {act.detail}
+                                      </p>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <p
+                                    className={cn(
+                                      "text-[9.5px] font-medium truncate",
+                                      isDark ? "text-slate-300" : "text-slate-600"
+                                    )}
+                                    title={`[Kode ${rep.kategori}] ${rep.detail}`}
+                                  >
+                                    [{rep.kategori}] {rep.detail}
+                                  </p>
+                                )
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Handoff Logs List */}
                 {activeBlock.handoffLogs && activeBlock.handoffLogs.length > 1 && (
@@ -3940,36 +4847,6 @@ export default function DowntimeTracker({
 
                 {/* Action Buttons Container */}
                 <div className="pt-1.5 space-y-2">
-                  <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowAddNoteModal(true)}
-                      className={cn(
-                        "w-full min-w-0 py-2 px-1.5 sm:px-2 rounded-xl font-extrabold text-[10px] lg:text-[11px] xl:text-xs transition-all border flex items-center justify-center gap-1 shadow-2xs active:scale-95 cursor-pointer whitespace-nowrap",
-                        isDark
-                          ? "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
-                          : "bg-white hover:bg-slate-100 text-slate-700 border-slate-200/80"
-                      )}
-                    >
-                      <FileText className="w-3 h-3 lg:w-3.5 lg:h-3.5 text-slate-500 shrink-0" />
-                      <span>Catat Progres</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleOpenHandoffModal}
-                      className={cn(
-                        "w-full min-w-0 py-2 px-1.5 sm:px-2 rounded-xl font-extrabold text-[10px] lg:text-[11px] xl:text-xs transition-all border flex items-center justify-center gap-1 active:scale-95 cursor-pointer whitespace-nowrap",
-                        isDark
-                          ? "bg-sky-950/60 hover:bg-sky-900/70 text-sky-300 border-sky-800"
-                          : "bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-200/70"
-                      )}
-                    >
-                      <RefreshCw className="w-3 h-3 lg:w-3.5 lg:h-3.5 text-sky-600 shrink-0" />
-                      <span>Serah Terima</span>
-                    </button>
-                  </div>
-
                   <button
                     type="button"
                     onClick={handleUnblockMachine}
@@ -4903,6 +5780,7 @@ export default function DowntimeTracker({
                         }}
                         className="w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
                       >
+                        <option value="">-- Pilih Operator Grup {unblockShift} --</option>
                         {resolvedAllOperators
                           .filter((op) => !op.shift || op.shift === unblockShift)
                           .map((op) => (
@@ -6561,6 +7439,202 @@ export default function DowntimeTracker({
         </div>
       )}
 
+      {/* Modal Password Akses Mode Simulasi */}
+      {showSimPasswordModal && (() => {
+        const submitSimPassword = () => {
+          if (simPasswordInput.trim() === "1107") {
+            setShowSimPasswordModal(false);
+            setSimPasswordInput("");
+            setSimPasswordError(null);
+            handleStartLocalBlockSimulation();
+          } else {
+            setSimPasswordError("Password salah. Silakan coba lagi.");
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+            <div className="bg-white rounded-3xl w-full max-w-xs shadow-2xl border border-violet-200 overflow-hidden">
+              <div className="p-5 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-slate-800 uppercase tracking-wide">
+                      Password Simulasi
+                    </h3>
+                    <p className="text-[11px] font-medium text-slate-500">
+                      Masukkan password untuk membuka mode simulasi
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoFocus
+                    value={simPasswordInput}
+                    onChange={(e) => {
+                      setSimPasswordInput(e.target.value);
+                      if (simPasswordError) setSimPasswordError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        submitSimPassword();
+                      }
+                    }}
+                    placeholder="Masukkan password..."
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 outline-none text-sm font-bold text-slate-800 tracking-widest"
+                  />
+                  {simPasswordError && (
+                    <p className="text-[11px] font-bold text-rose-600">{simPasswordError}</p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSimPasswordModal(false);
+                      setSimPasswordInput("");
+                      setSimPasswordError(null);
+                    }}
+                    className="h-10 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-100 transition-all cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={submitSimPassword}
+                    className="h-10 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold text-xs transition-all shadow-md shadow-violet-600/20 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Masuk</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal Konfirmasi Ringkas Unblock (Saat Checklist Shift Berjalan Sudah Terisi) */}
+      {showQuickUnblockModal && (
+        <div
+          className="fixed inset-0 z-[115] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingMechanic) {
+              handleCloseModal();
+            }
+          }}
+        >
+          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-emerald-100 overflow-hidden">
+            <div className="p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black text-slate-800 uppercase tracking-wide">
+                      Unblock Mesin Sekarang?
+                    </h3>
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Durasi stop: <strong className="text-emerald-700 font-mono">{formatTimer(tempDuration)}</strong>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSavingMechanic}
+                  onClick={handleCloseModal}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold text-emerald-800 uppercase tracking-wider">
+                  <span>Kendala Shift {unblockShift} (Sudah Terisi)</span>
+                  <button
+                    type="button"
+                    disabled={isSavingMechanic}
+                    onClick={handleSwitchQuickUnblockToFullModal}
+                    className="text-[#0070bc] hover:underline font-extrabold cursor-pointer normal-case"
+                  >
+                    Ubah Kendala
+                  </button>
+                </div>
+                <p className="text-xs font-bold text-slate-800 leading-snug">
+                  {quickUnblockSummaryText}
+                </p>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
+                  Petugas Penyelesai (Grup {unblockShift})
+                </label>
+                <select
+                  value={unblockOperatorName}
+                  disabled={isSavingMechanic}
+                  onChange={(e) => {
+                    const newName = e.target.value;
+                    setUnblockOperatorName(newName);
+                    const found = resolvedAllOperators.find((o) => o.name === newName);
+                    if (found && setValue) {
+                      setValue("operatorId", String(found.id), { shouldDirty: true });
+                    }
+                  }}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="">-- Pilih Operator Grup {unblockShift} --</option>
+                  {resolvedAllOperators
+                    .filter((op) => !op.shift || op.shift === unblockShift)
+                    .map((op) => (
+                      <option key={op.id} value={op.name}>
+                        {op.name} {op.name === currentOperatorName ? "(Sedang Aktif)" : ""}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {quickUnblockMissingPrevCount > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[10.5px] font-medium text-amber-800 flex items-start gap-2">
+                  <Info className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    {quickUnblockMissingPrevCount} shift sebelumnya belum terisi di checklist (tetap bisa lanjut unblock).
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isSavingMechanic}
+                  onClick={handleCloseModal}
+                  className="h-11 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-100 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingMechanic || !unblockOperatorName.trim()}
+                  onClick={executeQuickUnblock}
+                  className="h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition-all shadow-md shadow-emerald-600/20 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isSavingMechanic ? "Menyimpan..." : "Ya, Unblock Mesin"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Konfirmasi Batalkan Timer Downtime */}
       {showCancelTimerConfirmModal && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
@@ -6885,6 +7959,405 @@ export default function DowntimeTracker({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal Self-Report Shift (Checklist Shift Mesin Mati) */}
+      {shiftReportTarget && (
+        <div className="fixed inset-0 z-[130] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fadeIn">
+          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-black text-slate-900 text-sm sm:text-base">
+                  Laporan Shift {shiftReportTarget.shiftGroup} ({shiftReportTarget.shiftName})
+                </h3>
+                <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  Tanggal Operasional: {shiftReportTarget.shiftDate} • Isi pekerjaan shift Anda sendiri
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShiftReportTarget(null)}
+                className="p-1.5 text-slate-400 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+              {shiftReportError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-start gap-2 animate-fadeIn">
+                  <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                  <span className="flex-1 leading-snug">{shiftReportError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setShiftReportError(null)}
+                    className="text-rose-400 hover:text-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Info Shift yang Sudah Diisi Sebelumnya */}
+              {(() => {
+                const reportsObj: Record<string, MachineBlockShiftReport> = activeBlock?.shiftReports || {};
+                const targetKey = `${shiftReportTarget.shiftDate}::${shiftReportTarget.shiftGroup}`;
+                const filledEntries = Object.entries(reportsObj)
+                  .filter(([k, v]) => k !== targetKey && v && v.operatorName && v.detail)
+                  .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+                if (filledEntries.length === 0) return null;
+                const latest = filledEntries[0][1];
+                const latestShortDate = latest.shiftDate.split("-").reverse().slice(0, 2).join("/");
+                return (
+                  <div className="p-3 rounded-xl bg-sky-50/80 border border-sky-200 text-sky-900 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 flex items-center gap-1">
+                        <Info className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        <span>Catatan Shift Sebelumnya ({latestShortDate} • Grup {latest.shiftGroup})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lastAct =
+                            Array.isArray(latest.activities) && latest.activities.length > 0
+                              ? latest.activities[latest.activities.length - 1]
+                              : null;
+                          const copyKat = lastAct?.kategori || latest.kategori || "D";
+                          const copyDet = lastAct?.detail || latest.detail || "";
+                          setShiftReportKat(copyKat);
+                          setShiftReportDetail(copyDet);
+                          setShiftReportActivities((prev) => {
+                            if (prev.length === 0) {
+                              return [
+                                {
+                                  id: `act-0-${Date.now()}`,
+                                  kategori: copyKat,
+                                  detail: copyDet,
+                                  startHm: formatEpochToWibHm(shiftReportTarget.startTime),
+                                },
+                              ];
+                            }
+                            const next = [...prev];
+                            next[0] = { ...next[0], kategori: copyKat, detail: copyDet };
+                            return next;
+                          });
+                          setShiftReportError(null);
+                        }}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-sky-100 border border-sky-300 text-[10px] font-extrabold text-[#0070bc] transition-colors cursor-pointer shrink-0"
+                        title="Salin kode & detail dari shift sebelumnya"
+                      >
+                        Lanjutkan
+                      </button>
+                    </div>
+                    <p className="text-xs font-bold text-slate-800 leading-snug">
+                      {latest.operatorName}: <span className="text-[#0070bc]">[{latest.kategori}]</span> {latest.detail}
+                    </p>
+                  </div>
+                );
+              })()}
+
+              {/* Grup & Operator Select */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                    Grup
+                  </label>
+                  <select
+                    value={shiftReportGroup}
+                    onChange={(e) => {
+                      const nextGrp = e.target.value as "A" | "B" | "C";
+                      setShiftReportGroup(nextGrp);
+                      const curOp = resolvedAllOperators.find((o) => String(o.id) === shiftReportOpId);
+                      if (curOp && curOp.shift && curOp.shift !== nextGrp) {
+                        setShiftReportOpId("");
+                        setShiftReportOpName("");
+                      }
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#0070bc]/30 focus:border-[#0070bc]"
+                  >
+                    <option value="A">Grup A</option>
+                    <option value="B">Grup B</option>
+                    <option value="C">Grup C</option>
+                  </select>
+                </div>
+
+                <div className="col-span-2 space-y-1.5">
+                  <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                    Nama Operator
+                  </label>
+                  <select
+                    value={shiftReportOpId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setShiftReportOpId(val);
+                      setShiftReportError(null);
+                      const opObj = resolvedAllOperators.find((o) => String(o.id) === val);
+                      setShiftReportOpName(opObj ? opObj.name : "");
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#0070bc]/30 focus:border-[#0070bc]"
+                  >
+                    <option value="">-- Pilih Operator --</option>
+                    {resolvedAllOperators
+                      .filter((op) => !op.shift || op.shift === shiftReportGroup)
+                      .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+                      .map((op) => (
+                        <option key={op.id} value={String(op.id)}>
+                          {op.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Daftar Kegiatan dalam Shift Ini (mendukung 1 kegiatan atau pecah multi-kegiatan) */}
+              {(() => {
+                const segStartMs = shiftReportTarget.startTime;
+                const segEndMs = shiftReportTarget.endTime;
+                const totalSegSec = Math.max(60, Math.round((segEndMs - segStartMs) / 1000));
+                const list =
+                  shiftReportActivities.length > 0
+                    ? shiftReportActivities
+                    : [
+                        {
+                          id: "act-0",
+                          kategori: shiftReportKat || "D",
+                          detail: shiftReportDetail,
+                          startHm: formatEpochToWibHm(segStartMs),
+                        },
+                      ];
+
+                // Hitung preview rentang & durasi real setiap kegiatan agar totalnya selalu 100% pas
+                const resolvedStarts = list.map((a, idx) =>
+                  idx === 0 ? segStartMs : resolveHmInsideSegment(a.startHm, segStartMs, segEndMs)
+                );
+
+                return (
+                  <div className="space-y-3">
+                    {list.map((act, idx) => {
+                      const sMs = resolvedStarts[idx];
+                      const eMs = idx < list.length - 1 ? Math.max(sMs + 60_000, resolvedStarts[idx + 1]) : segEndMs;
+                      const sliceSec = Math.max(60, Math.round((eMs - sMs) / 1000));
+                      const isMulti = list.length > 1;
+
+                      const updateAct = (patch: Partial<typeof act>) => {
+                        setShiftReportActivities((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+                        );
+                        setShiftReportError(null);
+                      };
+
+                      const isLocked = Boolean((act as { locked?: boolean }).locked);
+
+                      if (isLocked) {
+                        return (
+                          <div
+                            key={act.id || idx}
+                            className="p-3 rounded-2xl border border-slate-200 bg-slate-100/80 space-y-1.5"
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-600 text-white text-[10px] font-black">
+                                Kegiatan {idx + 1}
+                              </span>
+                              <span className="text-[10.5px] font-extrabold text-slate-600 tabular-nums">
+                                {formatEpochToWibHm(sMs)} – {formatEpochToWibHm(eMs)} ({formatShortHmDuration(sliceSec)})
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-slate-700 leading-snug">
+                              <span className="text-[#0070bc] font-black mr-1.5">[{act.kategori}]</span>
+                              {act.detail || "-"}
+                            </p>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={act.id || idx}
+                          className={cn(
+                            "space-y-2.5",
+                            isMulti
+                              ? "p-3 rounded-2xl border border-slate-200 bg-slate-50/70"
+                              : ""
+                          )}
+                        >
+                          {isMulti && (
+                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-[10px] font-black">
+                                  Kegiatan {idx + 1}
+                                </span>
+                                <span className="text-[10.5px] font-extrabold text-[#0070bc] tabular-nums">
+                                  {formatEpochToWibHm(sMs)} – {formatEpochToWibHm(eMs)} ({formatShortHmDuration(sliceSec)})
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {idx > 0 && (
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[10px] font-bold text-slate-500">Mulai:</span>
+                                    <input
+                                      type="time"
+                                      value={act.startHm}
+                                      onChange={(e) => updateAct({ startHm: e.target.value })}
+                                      className="px-1.5 py-0.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-800 tabular-nums focus:outline-none focus:border-[#0070bc]"
+                                    />
+                                  </div>
+                                )}
+                                {idx > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setShiftReportActivities((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                                    title="Hapus kegiatan ini"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Kode Kategori */}
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                              Kode Masalah / Kegiatan
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {["D", "B", "C", "E", "F", "A", "G"].map((kat) => {
+                                const catMeta = PROBLEM_CATEGORIES.find((c) => c.id === kat);
+                                const isActive = act.kategori === kat;
+                                return (
+                                  <button
+                                    key={kat}
+                                    type="button"
+                                    onClick={() => updateAct({ kategori: kat })}
+                                    className={cn(
+                                      "px-2.5 py-2 rounded-xl border transition-all cursor-pointer flex items-center gap-2 text-left",
+                                      kat === "G" ? "col-span-2" : "",
+                                      isActive
+                                        ? "bg-[#0070bc] text-white border-[#0070bc] shadow-sm"
+                                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                                    )}
+                                  >
+                                    <span
+                                      className={cn(
+                                        "w-6 h-6 rounded-lg text-[11px] font-black flex items-center justify-center shrink-0",
+                                        isActive
+                                          ? "bg-white/20 text-white"
+                                          : "bg-slate-100 text-slate-800 border border-slate-200"
+                                      )}
+                                    >
+                                      {kat}
+                                    </span>
+                                    <span className="text-[11px] font-bold leading-tight truncate">
+                                      {catMeta?.shortLabel || `Kode ${kat}`}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-[10px] text-slate-500 font-medium">
+                              {PROBLEM_CATEGORIES.find((c) => c.id === act.kategori)?.name || ""}
+                            </p>
+                          </div>
+
+                          {/* Detail Keterangan */}
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                              Detail Pekerjaan / Kendala
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={act.detail}
+                              onChange={(e) => updateAct({ detail: e.target.value })}
+                              placeholder="Contoh: Sambung L2 3,5 beam / Ngelancarin / Perbaikan elektrik"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0070bc]/30 focus:border-[#0070bc]"
+                            />
+                            {(PROBLEM_DETAILS[act.kategori] || []).length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                {(PROBLEM_DETAILS[act.kategori] || []).slice(0, 6).map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() =>
+                                      updateAct({
+                                        detail: act.detail.trim()
+                                          ? act.detail.toLowerCase().includes(preset.toLowerCase())
+                                            ? act.detail
+                                            : `${act.detail.trim()}, ${preset}`
+                                          : preset,
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 hover:text-[#0070bc] border border-slate-200 text-[10px] font-bold text-slate-600 transition-colors cursor-pointer"
+                                  >
+                                    + {preset}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleAddShiftActivity}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-[#0070bc] border border-sky-200 text-[11px] font-extrabold transition-colors cursor-pointer"
+                      >
+                        <span>+ Pecah / Tambah Kegiatan di Shift Ini</span>
+                      </button>
+                      <span className="text-[10.5px] font-bold text-slate-500 tabular-nums">
+                        Total: {formatShortHmDuration(totalSegSec)} ({list.length} kegiatan)
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShiftReportTarget(null)}
+                disabled={isSavingShiftReport}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200/80 transition-colors cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveShiftReport}
+                disabled={isSavingShiftReport}
+                className="px-5 py-2 rounded-xl bg-[#0070bc] hover:bg-[#005a99] text-white text-xs font-black shadow-sm flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isSavingShiftReport ? "Menyimpan..." : "Simpan Shift Ini"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification untuk Checklist Shift */}
+      {shiftReportToast && (
+        <div className="fixed bottom-5 right-5 z-[140] max-w-sm bg-slate-900/95 text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700/80 flex items-center gap-2.5 animate-fadeIn">
+          {shiftReportToast.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <Info className="w-4 h-4 text-sky-400 shrink-0" />
+          )}
+          <span className="text-xs font-bold leading-snug">{shiftReportToast.message}</span>
+          <button
+            type="button"
+            onClick={() => setShiftReportToast(null)}
+            className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>

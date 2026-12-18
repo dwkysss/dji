@@ -40,6 +40,11 @@ import DateRangePicker from "@/components/ui/DateRangePicker";
 import QrScannerModal, { ParsedDjiQr } from "@/components/modals/QrScannerModal";
 import ProductionPlanBarcodeModal, { PlanBarcodeData } from "@/components/modals/ProductionPlanBarcodeModal";
 import BatchA4BarcodeModal from "@/components/modals/BatchA4BarcodeModal";
+import {
+  readActiveSimulatedEntry,
+  readFinalizedSimulatedBatches,
+  clearAllLocalSimulations,
+} from "@/lib/local-sim-block";
 
 // Helper Fallbacks (if DB fetch fails)
 const FALLBACK_OPERATORS = [
@@ -156,7 +161,99 @@ export default function EmployeeHistoryPage() {
   });
 
   const [data, setData] = useState<any[]>([]);
+  const [activeBlocks, setActiveBlocks] = useState<any[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
+
+  // Khusus localhost: gabungkan simulasi aktif maupun hasil unblock lokal dari localStorage
+  const mergeLocalSimulation = (serverData: any[], serverBlocks: any[], activeFilters?: any) => {
+    const activeSim = readActiveSimulatedEntry();
+    const finalizedSims = readFinalizedSimulatedBatches();
+    if (!activeSim && finalizedSims.length === 0) {
+      return { mergedData: serverData, mergedBlocks: serverBlocks };
+    }
+
+    const mcFilter = String(activeFilters?.nomor_mc || "").trim().toUpperCase();
+    const potFilter = String(activeFilters?.potongan_ke || "").trim();
+    const startFilter = activeFilters?.startDate || activeFilters?.date || "";
+    const endFilter = activeFilters?.endDate || startFilter;
+
+    let mergedBlocks = [...serverBlocks];
+    if (activeSim) {
+      const simMc = String(activeSim.activeBlockBanner?.nomor_mc || "").trim().toUpperCase();
+      if (!mcFilter || mcFilter === simMc) {
+        mergedBlocks = [
+          activeSim.activeBlockBanner,
+          ...serverBlocks.filter(
+            (b: any) => String(b.nomor_mc || "").trim().toUpperCase() !== simMc
+          ),
+        ];
+      }
+    }
+
+    const simBatchesToMerge: any[] = [];
+    if (activeSim?.batch) {
+      simBatchesToMerge.push(activeSim.batch);
+    }
+    for (const fBatch of finalizedSims) {
+      if (fBatch) simBatchesToMerge.push(fBatch);
+    }
+
+    let mergedData = [...serverData];
+    const extraRows: any[] = [];
+
+    for (const simBatch of simBatchesToMerge) {
+      const simMc = String(simBatch.nomor_mc || "").trim().toUpperCase();
+      const simPot = String(simBatch.potongan_ke || "");
+      if (mcFilter && mcFilter !== simMc) continue;
+      if (potFilter && potFilter !== simPot) continue;
+
+      const sDate = simBatch.start_date || simBatch.tgl;
+      const eDate = simBatch.end_date || simBatch.tgl;
+      const overlaps =
+        !startFilter || !endFilter ? true : sDate <= endFilter && eDate >= startFilter;
+      if (!overlaps) continue;
+
+      const existsIdx = simBatch.is_active_block
+        ? mergedData.findIndex(
+            (b: any) =>
+              !b.is_simulated_local &&
+              String(b.nomor_mc || "").trim().toUpperCase() === simMc &&
+              String(b.potongan_ke || "") === simPot
+          )
+        : -1;
+
+      if (existsIdx >= 0) {
+        mergedData[existsIdx] = {
+          ...mergedData[existsIdx],
+          batch_id: simBatch.batch_id,
+          is_active_block: true,
+          is_simulated_local: true,
+          mechanic_stop_summary: simBatch.mechanic_stop_summary,
+          machine_stop_reason: simBatch.machine_stop_reason,
+          total_downtime_detik: Math.max(
+            mergedData[existsIdx].total_downtime_detik || 0,
+            simBatch.total_downtime_detik
+          ),
+        };
+      } else {
+        extraRows.push({
+          ...simBatch,
+          tgl: endFilter && endFilter <= eDate ? endFilter : simBatch.tgl,
+        });
+      }
+    }
+
+    return {
+      mergedData: [...extraRows, ...mergedData],
+      mergedBlocks,
+    };
+  };
+
+  const handleClearLocalSimulation = () => {
+    clearAllLocalSimulations();
+    setActiveBlocks((prev) => prev.filter((b: any) => !b.is_simulated_local));
+    setData((prev) => prev.filter((b: any) => !b.is_simulated_local));
+  };
   const [perPage, setPerPage] = useState(20);
   const [sortBy, setSortBy] = useState<"time" | "downtime" | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -228,8 +325,16 @@ export default function EmployeeHistoryPage() {
           };
           const res = await searchEmployeeHistory(payload);
           if (res.success && res.data) {
-            setData(res.data);
-            setTotalCount(res.total || 0);
+            const { mergedData, mergedBlocks } = mergeLocalSimulation(
+              res.data,
+              (res as any).activeBlocks || [],
+              initialFilters
+            );
+            setData(mergedData);
+            setActiveBlocks(mergedBlocks);
+            setTotalCount(
+              (res.total || 0) + Math.max(0, mergedData.length - res.data.length)
+            );
             setHasSearched(true);
             sessionStorage.setItem("dji_history_data", JSON.stringify(res.data));
             sessionStorage.setItem("dji_history_searched", "true");
@@ -379,8 +484,16 @@ export default function EmployeeHistoryPage() {
       };
       const res = await searchEmployeeHistory(searchPayload);
       if (res.success && res.data) {
-        setData(res.data);
-        setTotalCount(res.total || 0);
+        const { mergedData, mergedBlocks } = mergeLocalSimulation(
+          res.data,
+          (res as any).activeBlocks || [],
+          activeFilters
+        );
+        setData(mergedData);
+        setActiveBlocks(mergedBlocks);
+        setTotalCount(
+          (res.total || 0) + Math.max(0, mergedData.length - res.data.length)
+        );
         setHasSearched(true);
         sessionStorage.setItem("dji_history_data", JSON.stringify(res.data));
         sessionStorage.setItem("dji_history_searched", "true");
@@ -414,8 +527,16 @@ export default function EmployeeHistoryPage() {
         const res = await searchEmployeeHistory(searchPayload);
         if (cancelled) return;
         if (res.success && res.data) {
-          setData(res.data);
-          setTotalCount(res.total || 0);
+          const { mergedData, mergedBlocks } = mergeLocalSimulation(
+            res.data,
+            (res as any).activeBlocks || [],
+            filters
+          );
+          setData(mergedData);
+          setActiveBlocks(mergedBlocks);
+          setTotalCount(
+            (res.total || 0) + Math.max(0, mergedData.length - res.data.length)
+          );
         } else {
           setErrorMsg(res.error || "Gagal mengambil data riwayat.");
         }
@@ -719,6 +840,27 @@ export default function EmployeeHistoryPage() {
         </div>
       )}
 
+      {/* Banner Simulasi Lokal jika ada baris simulasi */}
+      {data.some((b: any) => b.is_simulated_local) && (
+        <div className="mb-4 px-4 py-2.5 rounded-2xl bg-violet-50 border border-violet-200 flex flex-wrap items-center justify-between gap-2 text-xs text-violet-900">
+          <div className="flex items-center gap-2 font-bold">
+            <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-black uppercase">
+              Simulasi Lokal
+            </span>
+            <span>
+              Baris simulasi tersimpan aman di browser (tidak masuk database). Klik baris untuk melihat detail pecahan per shift.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleClearLocalSimulation}
+            className="px-3 py-1.5 rounded-xl bg-white hover:bg-violet-100 border border-violet-300 text-violet-800 font-extrabold text-[11px] transition-colors cursor-pointer"
+          >
+            Hapus Simulasi
+          </button>
+        </div>
+      )}
+
       {/* Table Container */}
       <div data-tour="history-results">
         {isLoading ? (
@@ -904,23 +1046,63 @@ export default function EmployeeHistoryPage() {
                           </td>
                           <td className="px-2 py-2 text-center whitespace-nowrap">
                             {batch.total_panels === 0 && batch.total_meter === 0 ? (
-                              batch.has_machine_stop ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
-                                  Mesin Mati{batch.machine_stop_reason ? `: ${batch.machine_stop_reason}` : ""}
+                              batch.is_active_block ? (
+                                <span
+                                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-300"
+                                  title={`Sedang Mati / Diblok: ${batch.mechanic_stop_summary || batch.machine_stop_reason || "Dalam Perbaikan"}`}
+                                >
+                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                                  Sedang Mati
                                 </span>
+                              ) : batch.has_machine_stop ? (
+                                <div className="inline-flex items-center gap-1 justify-center">
+                                  <span
+                                    className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200"
+                                    title={`Mesin Mati: ${batch.mechanic_stop_summary || batch.machine_stop_reason || "Downtime Mekanik"}`}
+                                  >
+                                    Mesin Mati
+                                  </span>
+                                  {batch.has_unfilled_shift_report && (
+                                    <span
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-200 shrink-0"
+                                      title="Ada shift yang belum mengisi laporan kendala"
+                                    >
+                                      Belum Lapor
+                                    </span>
+                                  )}
+                                </div>
                               ) : (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-fuchsia-100 text-fuchsia-700">
-                                  Laporan Downtime Khusus
+                                  Downtime Khusus
                                 </span>
                               )
                             ) : (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700">
-                                {batch.is_meter ? `${batch.total_meter || 0} Meter` : `${batch.total_panels} Panel`}
-                              </span>
+                              <div className="inline-flex items-center gap-1.5 justify-center">
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700">
+                                  {batch.is_meter ? `${batch.total_meter || 0} Meter` : `${batch.total_panels} Panel`}
+                                </span>
+                                {batch.is_active_block && (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-rose-100 text-rose-700 border border-rose-300"
+                                    title={`Mesin sedang diblok: ${batch.mechanic_stop_summary || batch.machine_stop_reason || "Dalam Perbaikan"}`}
+                                  >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                                    Sedang Mati
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </td>
                           <td className="px-2 py-2 text-center whitespace-nowrap">
-                            {batch.has_machine_stop ? (
+                            {batch.is_active_block ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-300"
+                                title="Mesin sedang berhenti / diblok saat ini"
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                                Aktif • {formatDurationNice(batch.total_downtime_detik)}
+                              </span>
+                            ) : batch.has_machine_stop ? (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200" title="Durasi Mesin Berhenti Total">
                                 {formatDurationNice(batch.total_downtime_detik || 28800)}
                               </span>

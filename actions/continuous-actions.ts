@@ -1957,7 +1957,7 @@ export async function updateQuickMeterValue(params: {
   headerId: string;
   detailId?: string;
   newMeter: string | number;
-  rowType: "START" | "FINISH" | "DEFECT";
+  rowType: "START" | "FINISH" | "ISTIRAHAT" | "DEFECT";
   pcsIndex?: string | number;
   newKategori?: string;
   newDetailMasalah?: string;
@@ -1965,6 +1965,9 @@ export async function updateQuickMeterValue(params: {
   newDurasiDetik?: number;
   newTanggal?: string;
   newJam?: string;
+  newGroupName?: string;
+  newOperatorId?: string | number;
+  newOperatorName?: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
     const supabase = await createAdminClient();
@@ -2016,8 +2019,35 @@ export async function updateQuickMeterValue(params: {
       if (timeErr) throw timeErr;
     }
 
+    // Update Grup & Operator jika diberikan
+    if (params.newGroupName || params.newOperatorId !== undefined || params.newOperatorName) {
+      const opPayload: Record<string, any> = { is_synced_to_sheet: false };
+      if (params.newGroupName) {
+        const g = params.newGroupName.trim().toUpperCase();
+        if (g === "A" || g === "1") opPayload.group_id = 1;
+        else if (g === "B" || g === "2") opPayload.group_id = 2;
+        else if (g === "C" || g === "3") opPayload.group_id = 3;
+      }
+      if (params.newOperatorId !== undefined && String(params.newOperatorId).trim() !== "") {
+        const parsedOpId = parseInt(String(params.newOperatorId), 10);
+        if (!isNaN(parsedOpId)) opPayload.operator_id = parsedOpId;
+      }
+      if (params.newOperatorName && params.newOperatorName.trim() !== "") {
+        opPayload.pic = params.newOperatorName.trim();
+      }
+
+      if (Object.keys(opPayload).length > 1) {
+        const { error: opErr } = await supabase
+          .from("production_headers")
+          .update(opPayload)
+          .eq("id", params.headerId);
+        if (opErr) throw opErr;
+      }
+    }
+
     if (params.rowType === "START") {
       // Update Start Meter
+      const oldMeterAwal = header.meter_awal !== null && header.meter_awal !== undefined ? Number(header.meter_awal) : null;
       const updatePayload: any = {
         meter_awal: meterNum,
         is_synced_to_sheet: false,
@@ -2030,8 +2060,47 @@ export async function updateQuickMeterValue(params: {
         .update(updatePayload)
         .eq("id", params.headerId);
       if (updErr) throw updErr;
-    } else if (params.rowType === "FINISH") {
-      // Update Finish Meter
+
+      // Jika baris START ini tidak punya meter_akhir sendiri (sesi dipisah antara baris START & baris FINISH),
+      // otomatis sinkronkan meter_awal & total_produksi_meter pada baris FINISH berikutnya milik operator/grup yang sama!
+      if ((header.meter_akhir === null || header.meter_akhir === undefined) && header.nomor_mc && header.potongan_ke) {
+        let finQuery = supabase
+          .from("production_headers")
+          .select("id, meter_awal, meter_akhir, pic, operator_id, group_id, tanggal_jam")
+          .eq("nomor_mc", header.nomor_mc)
+          .eq("potongan_ke", header.potongan_ke)
+          .not("meter_akhir", "is", null)
+          .order("tanggal_jam", { ascending: true });
+
+        if (header.group_id) {
+          finQuery = finQuery.eq("group_id", header.group_id);
+        }
+        const { data: finCandidates } = await finQuery;
+        const matchedFinish = (finCandidates || []).find((f: any) => {
+          const sameOp =
+            (header.operator_id && f.operator_id === header.operator_id) ||
+            (header.pic && f.pic && String(f.pic).trim().toLowerCase() === String(header.pic).trim().toLowerCase());
+          if (!sameOp) return false;
+          if (header.tanggal_jam && f.tanggal_jam && String(f.tanggal_jam) < String(header.tanggal_jam)) return false;
+          const fStart = f.meter_awal !== null && f.meter_awal !== undefined ? Number(f.meter_awal) : null;
+          // Sinkronkan jika meter_awal di baris FINISH masih kosong/0 atau sama dengan meter_awal lama
+          return fStart === null || fStart === 0 || (oldMeterAwal !== null && fStart === oldMeterAwal);
+        });
+
+        if (matchedFinish && matchedFinish.meter_akhir !== null && matchedFinish.meter_akhir !== undefined) {
+          const mEnd = Number(matchedFinish.meter_akhir);
+          await supabase
+            .from("production_headers")
+            .update({
+              meter_awal: meterNum,
+              total_produksi_meter: Math.max(0, mEnd - meterNum),
+              is_synced_to_sheet: false,
+            })
+            .eq("id", matchedFinish.id);
+        }
+      }
+    } else if (params.rowType === "FINISH" || params.rowType === "ISTIRAHAT") {
+      // Update Finish / Istirahat Meter di production_headers sekaligus sinkronkan meter_kain di semua PCS pada header ini
       const updatePayload: any = {
         meter_akhir: meterNum,
         is_synced_to_sheet: false,
@@ -2044,7 +2113,57 @@ export async function updateQuickMeterValue(params: {
         .update(updatePayload)
         .eq("id", params.headerId);
       if (updErr) throw updErr;
+
+      // Sinkronkan meter_kain pada seluruh production_details milik header ini (agar PCS 1, 2, 3 konsisten)
+      const detailSyncPayload: any = {
+        meter_kain: String(meterNum),
+        is_synced_to_sheet: false,
+      };
+      if (params.rowType === "ISTIRAHAT") {
+        // Jangan timpa detail_masalah dengan "(Titik: ...)" pada baris Istirahat murni
+        await supabase
+          .from("production_details")
+          .update(detailSyncPayload)
+          .eq("header_id", params.headerId);
+      } else {
+        await supabase
+          .from("production_details")
+          .update(detailSyncPayload)
+          .eq("header_id", params.headerId);
+      }
     } else if (params.rowType === "DEFECT") {
+      // Defensive: jika ternyata header ini adalah baris Istirahat/Finish murni (punya meter_akhir dan tidak ada cacat),
+      // tetap ikut update meter_akhir & total_produksi_meter agar tampilan tabel langsung berubah
+      const { data: existingHeaderDetails } = await supabase
+        .from("production_details")
+        .select("id, kategori_masalah, detail_masalah, keterangan_cacat")
+        .eq("header_id", params.headerId);
+      const isPureCheckpointHeader =
+        header.meter_akhir !== null &&
+        header.meter_akhir !== undefined &&
+        Array.isArray(existingHeaderDetails) &&
+        existingHeaderDetails.length > 0 &&
+        existingHeaderDetails.every((d: any) => {
+          const ket = String(d.keterangan_cacat || "").toUpperCase();
+          const det = String(d.detail_masalah || "").replace(/\(Titik:\s*[^)]+\)/gi, "").trim();
+          return !d.kategori_masalah && !det && (ket.includes("ISTIRAHAT") || ket.includes("FINISH"));
+        });
+
+      if (isPureCheckpointHeader) {
+        const hdrUpd: any = {
+          meter_akhir: meterNum,
+          is_synced_to_sheet: false,
+        };
+        if (header.meter_awal !== null && header.meter_awal !== undefined) {
+          hdrUpd.total_produksi_meter = Math.abs(meterNum - Number(header.meter_awal));
+        }
+        await supabase.from("production_headers").update(hdrUpd).eq("id", params.headerId);
+        await supabase
+          .from("production_details")
+          .update({ meter_kain: String(meterNum), detail_masalah: null, is_synced_to_sheet: false })
+          .eq("header_id", params.headerId);
+        return { success: true };
+      }
       // 1. Update downtime_events JSON pada production_headers
       let dtEvents: any[] = [];
       try {
@@ -2291,7 +2410,7 @@ export async function addMissingFinishReport(params: {
     // Ambil seluruh header pada potongan ini
     const { data: headers, error: hErr } = await supabase
       .from("production_headers")
-      .select("id, tgl, tanggal_jam, operator_id, group_id, design_id, nomor_mc, potongan_ke, pic, meter_awal, meter_akhir, total_produksi_meter, pcs")
+      .select("id, tgl, tanggal_jam, operator_id, group_id, design_id, nomor_mc, potongan_ke, pic, meter_awal, meter_akhir, total_produksi_meter, pcs, operators(nama_operator)")
       .ilike("nomor_mc", nomorMcClean)
       .eq("potongan_ke", potonganKeNum)
       .order("tanggal_jam", { ascending: true });
@@ -2300,16 +2419,19 @@ export async function addMissingFinishReport(params: {
       return { success: false, error: "Data produksi tidak ditemukan pada potongan ini." };
     }
 
-    // Filter header milik operator yang bersangkutan
-    const opHeaders = headers.filter(
-      (h) => (h.pic || "").trim().toLowerCase() === params.operatorName.trim().toLowerCase()
-    );
+    // Filter header milik operator yang bersangkutan (cek baik kolom pic maupun relasi operators.nama_operator)
+    const targetOpLower = params.operatorName.trim().toLowerCase();
+    const opHeaders = headers.filter((h: any) => {
+      const picName = (h.pic || "").trim().toLowerCase();
+      const relName = (h.operators?.nama_operator || "").trim().toLowerCase();
+      return picName === targetOpLower || relName === targetOpLower;
+    });
 
     if (opHeaders.length === 0) {
       return { success: false, error: `Data operator ${params.operatorName} tidak ditemukan pada potongan ini.` };
     }
 
-    // Cek meter_akhir tertinggi yang sudah pernah dicatat oleh operator ini
+    // Cek meter_awal terendah & meter_akhir tertinggi yang sudah pernah dicatat oleh operator ini
     let prevFinishMeter = 0;
     let opStartMeter = 0;
     for (const ph of opHeaders) {
@@ -2323,17 +2445,33 @@ export async function addMissingFinishReport(params: {
       }
     }
 
-    // Jika belum pernah ada meter_akhir, closingStart adalah opStartMeter (atau 0)
-    const closingStart = prevFinishMeter > 0 ? prevFinishMeter : opStartMeter;
-
-    if (finishMeterNum <= closingStart) {
-      return {
-        success: false,
-        error: `Nilai meter finish (${finishMeterNum}m) harus lebih besar dari meter tercatat sebelumnya (${closingStart}m).`,
-      };
+    // Jika operator ini belum punya meter_awal sama sekali (misal lupa START / langsung catat cacat),
+    // ambil meter_akhir tertinggi dari operator sebelumnya pada potongan yang sama!
+    let prevOperatorEndMeter = 0;
+    if (opStartMeter === 0 && prevFinishMeter === 0) {
+      const firstOpTime = opHeaders[0]?.tanggal_jam || "";
+      for (const h of headers as any[]) {
+        const picName = (h.pic || "").trim().toLowerCase();
+        const relName = (h.operators?.nama_operator || "").trim().toLowerCase();
+        if (picName === targetOpLower || relName === targetOpLower) continue;
+        if (firstOpTime && h.tanggal_jam && String(h.tanggal_jam) > String(firstOpTime)) continue;
+        const mEnd = Number(h.meter_akhir) || 0;
+        if (mEnd > prevOperatorEndMeter && mEnd <= finishMeterNum) {
+          prevOperatorEndMeter = mEnd;
+        }
+      }
     }
 
-    const closingTotal = finishMeterNum - closingStart;
+    // Jika belum pernah ada meter_akhir, closingStart adalah opStartMeter (atau meter akhir operator sebelumnya)
+    const fallbackStart = opStartMeter > 0 ? opStartMeter : prevOperatorEndMeter;
+    const closingStart =
+      prevFinishMeter > 0 && prevFinishMeter <= finishMeterNum
+        ? prevFinishMeter
+        : fallbackStart <= finishMeterNum
+          ? fallbackStart
+          : finishMeterNum;
+
+    const closingTotal = Math.max(0, finishMeterNum - closingStart);
     const refHeader = opHeaders[opHeaders.length - 1];
 
     const targetDate = params.tanggal.trim();
@@ -2365,12 +2503,13 @@ export async function addMissingFinishReport(params: {
 
     if (insErr) throw insErr;
 
-    // Insert detail rows untuk setiap PCS agar terdistribusi merata di setiap tab
+    // Insert detail rows untuk setiap PCS agar terdistribusi merata di setiap tab (1-indexed: PCS 1..N)
     const detailsToInsert = Array.from({ length: pcsCount }).map((_, i) => ({
       id: `${newHeaderId}-${i}`,
       header_id: newHeaderId,
-      pcs_index: i,
+      pcs_index: i + 1,
       meter_kain: String(finishMeterNum),
+      keterangan_cacat: "FINISH",
       detail_masalah: params.keterangan ? `Finish Susulan: ${params.keterangan}` : null,
     }));
 

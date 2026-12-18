@@ -64,9 +64,9 @@ const MENDING_HISTORY_TOUR_STEPS: ProductTourStep[] = [
 ];
 
 const MENDING_OPERATORS = [
-  { id: "Dede Oting", name: "Dede Oting" },
+  { id: "Oting", name: "Oting" },
   { id: "Andri", name: "Andri" },
-  { id: "Yudi", name: "Yudi" },
+  { id: "Atin", name: "Atin" },
 ];
 
 const calculateDurationStr = (start?: string | null, finish?: string | null, pauseSec: number = 0, elapsedSec?: number | null) => {

@@ -143,7 +143,8 @@ export default function AddMissingFinishModal({
         </div>
 
         {/* Content Body */}
-        <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4">
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="p-5 overflow-y-auto space-y-4 flex-1">
           {errorMsg && (
             <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold animate-fadeIn">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
@@ -278,13 +279,15 @@ export default function AddMissingFinishModal({
             </div>
           )}
 
-          {/* Footer Actions */}
-          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100">
+          </div>
+
+          {/* Footer Actions - selalu terlihat di bawah modal */}
+          <div className="px-5 py-3.5 bg-slate-50/80 flex items-center justify-end gap-2.5 border-t border-slate-200 shrink-0">
             <button
               type="button"
               disabled={isSaving}
               onClick={onClose}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+              className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
             >
               Batal
             </button>

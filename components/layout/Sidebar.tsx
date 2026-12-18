@@ -42,6 +42,8 @@ import {
   Loader2,
   DownloadCloud,
   WifiOff,
+  BellRing,
+  Truck,
 } from "lucide-react";
 
 const MACHINE_INPUT_TYPES: Record<string, string> = {
@@ -147,25 +149,25 @@ export default function Sidebar() {
       groupIcon: UserCheck,
       items: [
         {
-          name: "Kinerja Shift Bulanan",
+          name: "Kinerja Shift",
           href: "/shift-performance",
           icon: Trophy,
           roles: ["admin", "manager", "kepala_shift"],
         },
         {
-          name: "Rekap Mesin Bulanan",
+          name: "Rekap Mesin",
           href: "/shift-performance/machine-matrix",
           icon: TableProperties,
           roles: ["admin", "manager", "kepala_shift"],
         },
         {
-          name: "Master Detail Masalah",
+          name: "Master Masalah",
           href: "/problem-details",
           icon: ListFilter,
           roles: ["admin", "manager", "kepala_shift"],
         },
         {
-          name: "Koreksi Riwayat Input",
+          name: "Koreksi Riwayat",
           href: "/shift-history",
           icon: ClipboardCheck,
           roles: ["admin", "manager", "kepala_shift"],
@@ -261,13 +263,13 @@ export default function Sidebar() {
       groupIcon: ClipboardCheck,
       items: [
         {
-          name: "Final Inspek Mending",
+          name: "Final Inspek",
           href: "/final-inspection",
           icon: ClipboardCheck,
           roles: ["admin", "mending", "inspeksi", "manager"],
         },
         {
-          name: "Riwayat Final Inspek",
+          name: "Riwayat Final",
           href: "/final-inspection/history",
           icon: History,
           roles: ["admin", "mending", "inspeksi", "manager"],
@@ -279,9 +281,15 @@ export default function Sidebar() {
       groupIcon: Package,
       items: [
         {
-          name: "Antrian & Tracking Packing",
+          name: "Antrian Packing",
           href: "/packing",
           icon: Package,
+          roles: ["admin", "mending", "inspeksi", "manager"],
+        },
+        {
+          name: "Siap Kirim",
+          href: "/packing/shipping",
+          icon: Truck,
           roles: ["admin", "mending", "inspeksi", "manager"],
         },
       ],
@@ -315,7 +323,7 @@ export default function Sidebar() {
           roles: ["admin", "manager", "inspeksi", "mending", "kepala_shift"],
         },
         {
-          name: "Laporan Harian Inspect & Mending",
+          name: "Harian Inspect",
           href: "/reports/daily-inspect-mending",
           icon: FileSpreadsheet,
           roles: ["admin", "manager", "inspeksi", "mending", "kepala_shift"],
@@ -333,22 +341,28 @@ export default function Sidebar() {
           roles: ["admin", "manager"],
         },
         {
-          name: "Master Detail Masalah",
+          name: "Master Masalah",
           href: "/problem-details",
           icon: ListFilter,
           roles: ["admin", "manager", "kepala_shift", "inspeksi", "mending"],
         },
         {
-          name: "Parameter & Aturan Mesin",
+          name: "Parameter Mesin",
           href: "/machine-config",
           icon: SlidersHorizontal,
           roles: ["admin", "manager", "kepala_shift"],
         },
         {
-          name: "Integrasi Google Sheets",
+          name: "Sync Google Sheets",
           href: "/google-sheets-config",
           icon: FileSpreadsheet,
           roles: ["admin", "manager"],
+        },
+        {
+          name: "Monitor Anomali",
+          href: "/anomaly-monitor",
+          icon: BellRing,
+          roles: ["admin", "manager", "kepala_shift"],
         },
         {
           name: "DJI AI",
@@ -370,7 +384,7 @@ export default function Sidebar() {
           roles: ["admin", "manager"],
         },
         {
-          name: "Uji Skenario Tampilan",
+          name: "Uji Skenario",
           href: "/test-scenarios",
           icon: FlaskConical,
           roles: ["admin", "manager"],
@@ -663,7 +677,7 @@ function SidebarInner({
                         }`
                   }`}
                 >
-                  <nav className="space-y-0.5 pl-4 border-l-2 border-slate-200/80 ml-5 mb-1">
+                  <nav className="space-y-0.5 pl-3 border-l-2 border-slate-200/80 ml-4 mb-1">
                     {visibleItems.map((item: any) => {
                       const Icon = item.icon;
                       if (item.comingSoon) {
@@ -674,10 +688,10 @@ function SidebarInner({
                             className="flex items-center justify-between gap-2 px-3 h-9 rounded-xl text-xs font-semibold text-slate-400 cursor-not-allowed select-none"
                             title={`${item.name} (Coming Soon)`}
                           >
-                            <div className="flex items-center gap-3 min-w-0">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
                               <Icon className="w-4 h-4 shrink-0 text-slate-300" />
                               <span
-                                className={`whitespace-nowrap transition-all duration-300 overflow-hidden ${
+                                className={`truncate transition-all duration-300 ${
                                   isExpanded
                                     ? "opacity-100 w-auto"
                                     : "md:opacity-0 md:w-0 md:group-hover:opacity-100 md:group-hover:w-auto"
@@ -722,7 +736,7 @@ function SidebarInner({
                             }`}
                           title={item.name}
                         >
-                          <div className="flex items-center gap-3 min-w-0">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
                             {isPending ? (
                               <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#0070bc]" />
                             ) : (
@@ -733,7 +747,7 @@ function SidebarInner({
                               />
                             )}
                             <span
-                              className={`whitespace-nowrap transition-all duration-300 overflow-hidden ${
+                              className={`truncate transition-all duration-300 ${
                                 isExpanded
                                   ? "opacity-100 w-auto"
                                   : "md:opacity-0 md:w-0 md:group-hover:opacity-100 md:group-hover:w-auto"
@@ -904,7 +918,7 @@ function SidebarInner({
 
       {/* MOBILE DRAWER SIDEBAR */}
       <div
-        className={`print:hidden no-print md:hidden fixed inset-y-0 left-0 w-64 h-full z-40 transform transition-transform duration-300 ease-out bg-[#f0f2f5] ${
+        className={`print:hidden no-print md:hidden fixed inset-y-0 left-0 w-72 max-w-[85vw] h-full z-40 transform transition-transform duration-300 ease-out bg-[#f0f2f5] ${
           isMobileOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >

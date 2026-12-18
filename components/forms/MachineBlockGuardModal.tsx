@@ -1,20 +1,19 @@
 "use client";
 
 import React from "react";
-import { Lock, RefreshCw, X } from "lucide-react";
+import { Lock, X } from "lucide-react";
 
 interface MachineBlockGuardModalProps {
   isOpen: boolean;
   onClose: () => void;
   nomorMc: string;
-  onOpenHandoff: () => void;
+  onOpenHandoff?: () => void;
 }
 
 export default function MachineBlockGuardModal({
   isOpen,
   onClose,
   nomorMc,
-  onOpenHandoff,
 }: MachineBlockGuardModalProps) {
   if (!isOpen) return null;
 
@@ -55,35 +54,24 @@ export default function MachineBlockGuardModal({
           </p>
           <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 space-y-1">
             <p>
-              • Gunakan <strong className="text-[#0070bc]">Serah Terima Shift</strong> jika
-              terjadi pergantian operator/shift.
+              • Isi laporan pekerjaan atau pergantian shift melalui{" "}
+              <strong className="text-[#0070bc]">Checklist Shift</strong> pada panel Block Mesin.
             </p>
             <p>
-              • Gunakan <strong className="text-emerald-700">Unblock Mesin</strong> jika
+              • Gunakan <strong className="text-emerald-700">UNBLOCK MESIN</strong> jika
               perbaikan sudah selesai dan mesin kembali jalan.
             </p>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-slate-100 bg-slate-50 flex gap-2">
+        <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 h-11 bg-white border border-slate-200 text-slate-600 font-bold rounded-xl text-xs hover:bg-slate-100 transition-colors cursor-pointer"
+            className="w-full h-11 bg-[#0070bc] hover:bg-[#005a96] text-white font-extrabold text-xs rounded-xl transition-all shadow-md shadow-[#0070bc]/20 active:scale-95 cursor-pointer"
           >
-            Tutup
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenHandoff();
-            }}
-            className="flex-[2] h-11 bg-[#0070bc] hover:bg-[#005a96] text-white font-extrabold text-xs rounded-xl transition-all shadow-md shadow-[#0070bc]/20 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>Buka Serah Terima Shift</span>
+            Mengerti, Tutup
           </button>
         </div>
       </div>

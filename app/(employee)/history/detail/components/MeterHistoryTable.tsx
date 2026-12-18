@@ -99,7 +99,7 @@ export default function MeterHistoryTable({
         let dtEvents: any[] = [];
         try {
           dtEvents = typeof p.downtime_events === 'string' ? JSON.parse(p.downtime_events) : (p.downtime_events || []);
-        } catch (e) {}
+        } catch (e) { }
 
         const matchedEvents = dtEvents.filter((e: any) => {
           if (!e.pcsKe || e.pcsKe === "Semua") return true;
@@ -181,10 +181,10 @@ export default function MeterHistoryTable({
         }
       }
       const hasIstirahatRaw = (
-        (item.keterangan_cacat || "").toUpperCase().includes("ISTIRAHAT") || 
-        (item.kategori_masalah || "").toUpperCase().includes("ISTIRAHAT") || 
-        (item.detail_masalah || "").toUpperCase().includes("ISTIRAHAT") || 
-        (item.detail_masalah || "").toUpperCase().includes("OPLOS SHIFT") || 
+        (item.keterangan_cacat || "").toUpperCase().includes("ISTIRAHAT") ||
+        (item.kategori_masalah || "").toUpperCase().includes("ISTIRAHAT") ||
+        (item.detail_masalah || "").toUpperCase().includes("ISTIRAHAT") ||
+        (item.detail_masalah || "").toUpperCase().includes("OPLOS SHIFT") ||
         (item.detail_masalah || "").toUpperCase().includes("GANTI OPERATOR")
       );
       const hasIstirahat = hasIstirahatRaw && !hasRealDefects;
@@ -197,8 +197,8 @@ export default function MeterHistoryTable({
 
       if (!isIstirahat) return true;
       const hasMeter = (item.meter_kain !== null && item.meter_kain !== undefined && String(item.meter_kain).trim() !== "") ||
-                       (h.meter_akhir !== null && h.meter_akhir !== undefined && String(h.meter_akhir).trim() !== "") ||
-                       (h.meter_awal !== null && h.meter_awal !== undefined && String(h.meter_awal).trim() !== "");
+        (h.meter_akhir !== null && h.meter_akhir !== undefined && String(h.meter_akhir).trim() !== "") ||
+        (h.meter_awal !== null && h.meter_awal !== undefined && String(h.meter_awal).trim() !== "");
       return hasMeter;
     });
 
@@ -226,7 +226,7 @@ export default function MeterHistoryTable({
         }
       }
       const hasIstirahatRaw = (
-        (item.keterangan_cacat || "").toUpperCase().includes("ISTIRAHAT") || 
+        (item.keterangan_cacat || "").toUpperCase().includes("ISTIRAHAT") ||
         (item.kategori_masalah || "").toUpperCase().includes("ISTIRAHAT") ||
         (item.detail_masalah || "").toUpperCase().includes("ISTIRAHAT") ||
         (item.detail_masalah || "").toUpperCase().includes("OPLOS SHIFT") ||
@@ -235,7 +235,7 @@ export default function MeterHistoryTable({
       );
       const hasIstirahat = hasIstirahatRaw && !hasRealDefectsMap;
       const isIstirahat = hasIstirahat && !item.kategori_masalah && !item.detail_masalah;
-      
+
       const isFinish = !hasIstirahat && (item.keterangan_cacat === "FINISH" || item.production_headers?.panel_no === "FINISH" || item.production_headers?.meter_akhir);
       const isStart = item.keterangan_cacat === "START" || item.production_headers?.panel_no === "START";
       const isGradable = !hasIstirahat && !isFinish && !isStart;
@@ -313,6 +313,17 @@ export default function MeterHistoryTable({
       return isNaN(num) ? 0 : num;
     };
 
+    const getCurrentShiftItems = (list: any[]) => {
+      let lastTotalIdx = -1;
+      for (let k = list.length - 1; k >= 0; k--) {
+        if (list[k]?.isTotalRow) {
+          lastTotalIdx = k;
+          break;
+        }
+      }
+      return list.slice(lastTotalIdx + 1).filter((it) => !it.isTotalRow);
+    };
+
     // Group processed items into operator shift segments
     const shiftGroups: Array<{
       operatorStr: string;
@@ -387,10 +398,10 @@ export default function MeterHistoryTable({
 
       let cacatLines: string[] = [];
       let defectMeterStr = "";
-      
+
       const katsRaw = item.kategori_masalah;
       const kats = katsRaw ? (Array.isArray(katsRaw) ? katsRaw : katsRaw.split(",").map((s: string) => s.trim())) : [];
-      
+
       if (item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
         const groupedMap = new Map<string, Set<string>>();
         const orderList: string[] = [];
@@ -399,7 +410,7 @@ export default function MeterHistoryTable({
           if ((defect.kategori || "").toUpperCase().includes("ISTIRAHAT") || (defect.detail || "").toUpperCase().includes("ISTIRAHAT")) return;
           const k = defect.kategori || "";
           const rawDet = defect.detail || "";
-          
+
           // Split jika ada beberapa jenis cacat yang tergabung dalam satu string (dipisahkan koma atau baris baru)
           const splitDetails = (rawDet.includes(",") || rawDet.includes("\n"))
             ? rawDet.split(/,|\n/).map((s: string) => s.replace(/^\d+[\.\-]\s*/, "").trim()).filter(Boolean)
@@ -443,10 +454,10 @@ export default function MeterHistoryTable({
           else cacatLines = cacatLines.map(line => line + " [TAMBAHAN QC]");
         }
       } else {
-        let cleanD = item.detail_masalah 
+        let cleanD = item.detail_masalah
           ? item.detail_masalah.replace(/\(Titik:\s*[A-Za-z0-9\s.\-]+\)/gi, "").replace(/\|\s*$/, "").replace(/,\s*$/, "").trim()
           : "";
-        
+
         const pushDetailsForCat = (k: string, d: string) => {
           if (!d) {
             cacatLines.push(k);
@@ -617,12 +628,12 @@ export default function MeterHistoryTable({
       }
 
       if (operatorStr !== lastOprString && items.length > 0) {
-        const [prevGrp, prevOpr] = lastOprString.includes(") ") 
+        const [prevGrp, prevOpr] = lastOprString.includes(") ")
           ? [lastOprString.match(/\(([^)]+)\)/)?.[1] || "", lastOprString.replace(/^\([^)]+\)\s*/, "")]
           : ["", lastOprString];
 
-        // Pastikan ada baris FINISH jika operator sebelumnya sudah lapor finish
-        const prevOpItems = items.filter((it) => !it.isTotalRow && it.oprStr === prevOpr);
+        // Pastikan ada baris FINISH jika operator sebelumnya sudah lapor finish (cek hanya di segmen shift saat ini)
+        const prevOpItems = getCurrentShiftItems(items).filter((it) => it.oprStr === prevOpr);
         const hasFinish = prevOpItems.some((it) => it.cacatDisplay === "FINISH");
         const prevItem = sortedProcessed[idx - 1];
         const lastOpHeader = prevItem?.item?.production_headers;
@@ -661,8 +672,8 @@ export default function MeterHistoryTable({
           ? Math.abs(currentOpLastMeter - currentOpStartMeter)
           : null;
 
-        // Cek apakah operator sebelumnya sudah memiliki baris FINISH
-        const updatedPrevOpItems = items.filter((it) => !it.isTotalRow && it.oprStr === prevOpr);
+        // Cek apakah operator sebelumnya sudah memiliki baris FINISH di segmen shift saat ini
+        const updatedPrevOpItems = getCurrentShiftItems(items).filter((it) => it.oprStr === prevOpr);
         const prevHasFinish = updatedPrevOpItems.some((it) => it.cacatDisplay === "FINISH");
 
         // Cari start meter operator berikutnya sebagai sugesti finish meter
@@ -714,8 +725,8 @@ export default function MeterHistoryTable({
         const startMeter = opExplicitStartMeter !== null
           ? opExplicitStartMeter
           : (prevOperatorLastMeter !== null
-              ? String(prevOperatorLastMeter)
-              : (h.meter_awal !== undefined && h.meter_awal !== null ? cleanMeterVal(h.meter_awal) : "0"));
+            ? String(prevOperatorLastMeter)
+            : (h.meter_awal !== undefined && h.meter_awal !== null ? cleanMeterVal(h.meter_awal) : "0"));
 
         items.push({
           id: `start-${idx}-${Math.random()}`,
@@ -767,7 +778,7 @@ export default function MeterHistoryTable({
           if (!prevTgl) prevTgl = pItem.tglStr;
           if (!prevGrp) prevGrp = pItem.grpStr;
           if (prevActualOprStr === "-") prevActualOprStr = pItem.oprStr || "-";
-          
+
           if (prevTgl && prevGrp && prevActualOprStr !== "-") break;
         }
       }
@@ -788,8 +799,8 @@ export default function MeterHistoryTable({
 
       const isTrueFinish = isFinishReport && !hasIstirahat && (isLastItemOfThisOp || isLastItemOfTable);
 
-      let cacatText = isStartRow 
-        ? "START" 
+      let cacatText = isStartRow
+        ? "START"
         : (cleanedCacatLines.length > 0 ? cleanedCacatLines.join("\n") : (isTrueFinish ? "FINISH" : "-"));
 
       let backupOpName = "";
@@ -906,9 +917,9 @@ export default function MeterHistoryTable({
 
       const isPlaceholder = meterDisplay === "-" && !hasErrorDetail && !isIstirahat && !isFinishReport && !isStartRow;
 
-      // Prevent duplicate FINISH rows for the same operator shift
-      const isDuplicateFinish = (cacatText === "FINISH") && items.some(
-        (it) => !it.isTotalRow && it.oprStr === opr && it.cacatDisplay === "FINISH"
+      // Prevent duplicate FINISH rows within the SAME operator shift segment
+      const isDuplicateFinish = (cacatText === "FINISH") && getCurrentShiftItems(items).some(
+        (it) => it.oprStr === opr && it.cacatDisplay === "FINISH"
       );
 
       if (!isPlaceholder && !isDuplicateFinish) {
@@ -947,8 +958,8 @@ export default function MeterHistoryTable({
         globalRowCount += 1;
 
         if (isFinishReport && !hasIstirahat && cleanedCacatLines.length > 0 && (isLastItemOfThisOp || isLastItemOfTable)) {
-          const isDuplicateFinish = items.some(
-            (it) => !it.isTotalRow && it.oprStr === opr && it.cacatDisplay === "FINISH"
+          const isDuplicateFinish = getCurrentShiftItems(items).some(
+            (it) => it.oprStr === opr && it.cacatDisplay === "FINISH"
           );
           if (!isDuplicateFinish) {
             items.push({
@@ -984,11 +995,11 @@ export default function MeterHistoryTable({
     });
 
     if (items.length > 0 && currentOpStartMeter !== null && currentOpLastMeter !== null) {
-      const [lastGrp, lastOprOnly] = lastOprString.includes(") ") 
+      const [lastGrp, lastOprOnly] = lastOprString.includes(") ")
         ? [lastOprString.match(/\(([^)]+)\)/)?.[1] || "", lastOprString.replace(/^\([^)]+\)\s*/, "")]
         : ["", lastOprString];
 
-      const currentOpItems = items.filter((it) => !it.isTotalRow && it.oprStr === lastOprOnly);
+      const currentOpItems = getCurrentShiftItems(items).filter((it) => it.oprStr === lastOprOnly);
       const hasFinish = currentOpItems.some((it) => it.cacatDisplay === "FINISH");
       const lastItem = sortedProcessed[sortedProcessed.length - 1];
       const lastOpHeader = lastItem?.item?.production_headers;
@@ -1023,7 +1034,7 @@ export default function MeterHistoryTable({
         globalRowCount += 1;
       }
 
-      const updatedLastOpItems = items.filter((it) => !it.isTotalRow && it.oprStr === lastOprOnly);
+      const updatedLastOpItems = getCurrentShiftItems(items).filter((it) => it.oprStr === lastOprOnly);
       const lastHasFinish = updatedLastOpItems.some((it) => it.cacatDisplay === "FINISH");
       const totalMeter = Math.abs(currentOpLastMeter - currentOpStartMeter);
       items.push({
@@ -1057,351 +1068,350 @@ export default function MeterHistoryTable({
 
   return (
     <>
-    <table className="w-full text-left border-collapse text-xs">
-      <thead>
-        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
-          {onToggleSelectDetail && (
-            <th className="px-1 py-2 w-7 text-center border-r border-slate-100">
-              <input
-                type="checkbox"
-                checked={isAllSelected}
-                ref={(el) => {
-                  if (el) el.indeterminate = isSomeSelected;
-                }}
-                onChange={() => {
-                  if (onToggleSelectAll) {
-                    onToggleSelectAll(selectableIds);
-                  }
-                }}
-                className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
-                title="Pilih Semua Baris di PCS ini"
-              />
-            </th>
-          )}
-          <th className="px-1 py-2 w-8 text-center border-r border-slate-100">NO</th>
-          <th className="px-1 py-2 w-20 border-r border-slate-100">TGL</th>
-          <th className="px-1 py-2 w-14 text-center border-r border-slate-100">JAM</th>
-          <th className="px-1 py-2 w-10 text-center border-r border-slate-100">Group</th>
-          <th className="px-1 py-2 w-24 border-r border-slate-100">Operator</th>
-          <th className="px-1 py-2 text-center w-12 border-r border-slate-100">METER</th>
-          <th className="px-1 py-2 text-center w-12 border-r border-slate-100">KET ✓/X</th>
-          <th className="px-2 py-2 min-w-[250px] w-full border-r border-slate-100">KETERANGAN CACAT</th>
-          <th className="px-1 py-2 text-center w-16 border-r border-slate-100">DOWNTIME</th>
-          <th className="px-1 py-2 text-center w-12">AKSI</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-        {displayItems.map((item: any, index: number) => {
-          if (item.isTotalRow) {
-            return (
-              <tr key={item.id || index} className="bg-slate-100 border-t-2 border-b-2 border-slate-300">
-                <td colSpan={onToggleSelectDetail ? 11 : 10} className="px-3 py-2 text-center text-xs font-semibold text-slate-600">
-                  <div className="flex items-center justify-center gap-2 flex-wrap">
-                    <span>
-                      {item.totalLabel} <span className="font-extrabold text-slate-800 ml-1">{item.totalMeter}</span>
-                    </span>
-                    {/* KHUSUS HALAMAN KEPALA SHIFT: Jika operator ini belum lapor FINISH */}
-                    {isShiftCorrectionPage && !item.hasFinish && item.opr && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAddFinishModalData({
-                            isOpen: true,
-                            operatorName: item.opr,
-                            groupName: item.grp,
-                            lastRecordedMeter: item.lastMeter || 0,
-                            suggestedFinishMeter: item.suggestedFinishMeter,
-                            defaultDate: item.defaultDate,
-                          });
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[11px] shadow-xs transition-all cursor-pointer ml-2 active:scale-95"
-                        title={`Tambah Laporan Finish Susulan untuk ${item.opr}`}
-                      >
-                        <PlusCircle className="w-3.5 h-3.5" />
-                        <span>+ Tambah Finish {item.opr}</span>
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            );
-          }
+      <table className="w-full text-left border-collapse text-xs">
+        <thead>
+          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
+            {onToggleSelectDetail && (
+              <th className="px-1 py-2 w-7 text-center border-r border-slate-100">
+                <input
+                  type="checkbox"
+                  checked={isAllSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = isSomeSelected;
+                  }}
+                  onChange={() => {
+                    if (onToggleSelectAll) {
+                      onToggleSelectAll(selectableIds);
+                    }
+                  }}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                  title="Pilih Semua Baris di PCS ini"
+                />
+              </th>
+            )}
+            <th className="px-1 py-2 w-8 text-center border-r border-slate-100">NO</th>
+            <th className="px-1 py-2 w-20 border-r border-slate-100">TGL</th>
+            <th className="px-1 py-2 w-14 text-center border-r border-slate-100">JAM</th>
+            <th className="px-1 py-2 w-10 text-center border-r border-slate-100">Group</th>
+            <th className="px-1 py-2 w-24 border-r border-slate-100">Operator</th>
+            <th className="px-1 py-2 text-center w-12 border-r border-slate-100">METER</th>
+            <th className="px-1 py-2 text-center w-12 border-r border-slate-100">KET ✓/X</th>
+            <th className="px-2 py-2 min-w-[250px] w-full border-r border-slate-100">KETERANGAN CACAT</th>
+            <th className="px-1 py-2 text-center w-16 border-r border-slate-100">DOWNTIME</th>
+            <th className="px-1 py-2 text-center w-12">AKSI</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
+          {displayItems.map((item: any, index: number) => {
+            if (item.isTotalRow) {
+              return (
+                <tr key={item.id || index} className="bg-slate-100 border-t-2 border-b-2 border-slate-300">
+                  <td colSpan={onToggleSelectDetail ? 11 : 10} className="px-3 py-2 text-center text-xs font-semibold text-slate-600">
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      <span>
+                        {item.totalLabel} <span className="font-extrabold text-slate-800 ml-1">{item.totalMeter}</span>
+                      </span>
+                      {/* KHUSUS HALAMAN KEPALA SHIFT: Jika operator ini belum lapor FINISH */}
+                      {isShiftCorrectionPage && !item.hasFinish && item.opr && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddFinishModalData({
+                              isOpen: true,
+                              operatorName: item.opr,
+                              groupName: item.grp,
+                              lastRecordedMeter: item.lastMeter || 0,
+                              suggestedFinishMeter: item.suggestedFinishMeter,
+                              defaultDate: item.defaultDate,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[11px] shadow-xs transition-all cursor-pointer ml-2 active:scale-95"
+                          title={`Tambah Laporan Finish Susulan untuk ${item.opr}`}
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          <span>+ Tambah Finish {item.opr}</span>
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            }
 
-          if (item.isStartRow) {
-            const isStartSelected = !!(selectedDetailIds && item.db_id && selectedDetailIds.includes(item.db_id));
-            const startRowBgClass = isStartSelected
+            if (item.isStartRow) {
+              const isStartSelected = !!(selectedDetailIds && item.db_id && selectedDetailIds.includes(item.db_id));
+              const startRowBgClass = isStartSelected
+                ? "bg-rose-50/70 hover:bg-rose-100/60 border-y border-rose-200"
+                : "hover:bg-slate-50";
+
+              return (
+                <tr key={item.id || index} className={`${startRowBgClass} transition-colors`}>
+                  {onToggleSelectDetail && (
+                    <td className={`px-1 py-1.5 text-center text-xs border-r border-slate-100 border-b border-slate-100 ${isStartSelected ? "bg-rose-100/80" : ""}`}>
+                      {item.db_id ? (
+                        <input
+                          type="checkbox"
+                          checked={isStartSelected}
+                          onChange={() => onToggleSelectDetail(item.db_id)}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          title="Pilih Sesi Awal Operator Ini"
+                        />
+                      ) : (
+                        <span className="text-slate-300">-</span>
+                      )}
+                    </td>
+                  )}
+                  <td className={`px-1 py-1.5 font-bold text-slate-800 text-center text-xs w-7 border-r border-slate-100 border-b border-slate-100 ${isStartSelected ? "bg-rose-100/80" : ""}`}>
+                    {item.displayNo}
+                  </td>
+                  <td className="px-2 py-1.5 text-slate-600 whitespace-nowrap text-xs w-24 border-r border-slate-100 border-b border-slate-100">
+                    {item.tglStr}
+                  </td>
+                  <td className="px-1 py-1.5 text-slate-600 text-center font-mono text-[11px] whitespace-nowrap border-r border-slate-100 border-b border-slate-100 font-bold">
+                    {item.jamStr || "-"}
+                  </td>
+                  <td className="px-1 py-1.5 font-medium text-slate-700 text-center text-xs w-12 border-r border-slate-100 border-b border-slate-100">
+                    {item.grpStr}
+                  </td>
+                  <td className="px-2 py-1.5 font-medium text-slate-700 leading-tight text-xs w-28 border-r border-slate-100 border-b border-slate-100">
+                    {item.oprStr}
+                  </td>
+                  <td className="px-1 py-1.5 text-center font-bold text-slate-800 text-xs w-14 border-r border-slate-100 border-b border-slate-100">
+                    {item.meterDisplay}
+                  </td>
+                  <td className="px-1 py-1.5 text-center font-bold text-sm w-14 border-r border-slate-100 border-b border-slate-100">
+                  </td>
+                  <td className="px-3 py-1.5 text-[11px] font-medium text-slate-400 whitespace-pre leading-tight border-r border-slate-100 border-b border-slate-100">
+                    START
+                  </td>
+                  <td className="px-1 py-1.5 text-center text-[11px] font-medium text-slate-400 border-r border-slate-100 border-b border-slate-100">
+                    -
+                  </td>
+                  <td className="px-1 py-1.5 text-center w-12 border-b border-slate-100">
+                    <div className="flex items-center justify-center gap-1">
+                      {item.header_id && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingRowItem(item)}
+                          className="inline-flex items-center justify-center p-1.5 rounded hover:bg-sky-100 text-[#0070bc] transition-colors cursor-pointer"
+                          title="Edit Start Meter"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {setDetailToDelete && item.db_id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isStartSelected && onRequestBulkDelete) {
+                              onRequestBulkDelete();
+                            } else {
+                              setDetailToDelete({
+                                id: item.db_id,
+                                isMeter: true,
+                                name: `Sesi Awal (${item.oprStr || "Operator"}) - ${item.meterDisplay || "0"} Meter`,
+                              });
+                            }
+                          }}
+                          className={`inline-flex items-center justify-center p-1.5 rounded transition-colors cursor-pointer ${isStartSelected
+                              ? "bg-rose-600 text-white hover:bg-rose-700 shadow-xs"
+                              : "hover:bg-rose-100 text-rose-600"
+                            }`}
+                          title={
+                            isStartSelected
+                              ? `Hapus ${selectedDetailIds?.length} data terpilih bersamaan`
+                              : "Hapus Sesi Awal Operator Ini"
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            }
+
+            let hasRealError = false;
+            if (item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
+              hasRealError = item.production_defects.some((d: any) => {
+                const k = (d.kategori || "").toUpperCase().trim();
+                const det = (d.detail || "").toUpperCase().trim();
+                if (k.includes("ISTIRAHAT") || det.includes("ISTIRAHAT")) return false;
+                if (det.includes("GAGAL CACAT") || k === "G") return false;
+                return true;
+              });
+            } else {
+              const katStr = (item.kategori_masalah || "").toUpperCase().trim();
+              const detStr = (item.detail_masalah || "").toUpperCase().trim();
+              if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+                hasRealError = true;
+              }
+              if (detStr && !detStr.includes("ISTIRAHAT") && !detStr.includes("START") && !detStr.includes("FINISH") && !detStr.includes("GAGAL CACAT")) {
+                hasRealError = true;
+              }
+            }
+            if ((item.keterangan_cacat || "").includes("[TAMBAHAN QC]") || item.hasTambahanQC) {
+              hasRealError = true;
+            }
+
+            // Fallback check dari cacatDisplay jika terdapat temuan cacat riil
+            if (!hasRealError && item.cacatDisplay && item.cacatDisplay !== "-" && item.cacatDisplay !== "START" && item.cacatDisplay !== "FINISH" && !item.hasIstirahat) {
+              const upper = item.cacatDisplay.toUpperCase();
+              if (!upper.includes("GAGAL CACAT") && !upper.includes("ISTIRAHAT")) {
+                hasRealError = true;
+              }
+            }
+
+            const isGagalCacatOnly = (
+              (item.detail_masalah || "").toUpperCase().includes("GAGAL CACAT") ||
+              (item.keterangan_cacat || "").toUpperCase().includes("GAGAL CACAT") ||
+              (item.kategori_masalah || "").toUpperCase() === "G" ||
+              (item.production_defects && item.production_defects.some((d: any) => (d.detail || "").toUpperCase().includes("GAGAL CACAT") || (d.kategori || "").toUpperCase() === "G")) ||
+              (item.cacatDisplay && item.cacatDisplay.toUpperCase().includes("GAGAL CACAT"))
+            ) && !hasRealError;
+
+            const hasMeterDefect = hasRealError;
+            const isRowQcModified = item.hasTambahanQC || !!item.keterangan_cacat?.includes("[TAMBAHAN QC]") || !!item.keterangan_cacat?.includes("[TAMBAHAN MENDING]");
+            const isSelected = !!(selectedDetailIds && item.db_id && selectedDetailIds.includes(item.db_id));
+
+            const rowBgClass = isSelected
               ? "bg-rose-50/70 hover:bg-rose-100/60 border-y border-rose-200"
-              : "hover:bg-slate-50";
+              : isRowQcModified
+                ? "bg-sky-50/90 hover:bg-sky-100/60 border-y border-sky-200"
+                : item.isMasuk
+                  ? "bg-emerald-50/30 hover:bg-emerald-100/30"
+                  : item.hasIstirahat
+                    ? "bg-amber-50/30 hover:bg-amber-100/30"
+                    : "hover:bg-slate-50";
+
+            const cacatRawLines = (item.cacatDisplay && item.cacatDisplay !== "-")
+              ? item.cacatDisplay.split("\n").map((l: string) => l.trim()).filter(Boolean)
+              : [];
+
+            const parsedCacatItems = cacatRawLines.map((line: string) => {
+              const isLineQc = line.includes("[QC]") || line.includes("[TAMBAHAN QC]") || line.includes("[TAMBAHAN MENDING]") || item.hasTambahanQC;
+              const cleanText = line
+                .replace(/\[QC\]/gi, "")
+                .replace(/\[TAMBAHAN QC\]/gi, "")
+                .replace(/\[TAMBAHAN MENDING\]/gi, "")
+                .replace(/^([A-Z0-9]\s*[-.]\s*|\d+\.\s*|\d+-\s*)/i, "")
+                .trim();
+              return { isLineQc, text: cleanText };
+            }).filter((c: any) => c.text.length > 0 && c.text !== "-");
 
             return (
-              <tr key={item.id || index} className={`${startRowBgClass} transition-colors`}>
+              <tr key={item.id || index} className={`${rowBgClass} transition-colors`}>
                 {onToggleSelectDetail && (
-                  <td className={`px-1 py-1.5 text-center text-xs border-r border-slate-100 border-b border-slate-100 ${isStartSelected ? "bg-rose-100/80" : ""}`}>
-                    {item.db_id ? (
+                  <td className={`px-1 py-1.5 text-center text-xs border-r border-slate-100 border-b border-slate-100 ${isSelected ? "bg-rose-100/80" : ""}`}>
+                    {item.db_id && !item.isStartRow && item.cacatDisplay !== "START" ? (
                       <input
                         type="checkbox"
-                        checked={isStartSelected}
+                        checked={isSelected}
                         onChange={() => onToggleSelectDetail(item.db_id)}
                         className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
-                        title="Pilih Sesi Awal Operator Ini"
                       />
                     ) : (
                       <span className="text-slate-300">-</span>
                     )}
                   </td>
                 )}
-                <td className={`px-1 py-1.5 font-bold text-slate-800 text-center text-xs w-7 border-r border-slate-100 border-b border-slate-100 ${isStartSelected ? "bg-rose-100/80" : ""}`}>
-                  {item.displayNo}
+                <td className={`px-1 py-1.5 font-bold text-slate-800 text-center text-xs w-7 border-r border-slate-100 border-b border-slate-100 ${isSelected ? "bg-rose-100/80" : isRowQcModified ? "bg-sky-100/70" : ""}`}>
+                  <div className="flex flex-col items-center justify-center">
+                    <span>{item.displayNo}</span>
+                    {isRowQcModified && (
+                      <span className="block text-[8px] font-black bg-sky-100 text-[#0070bc] px-1 py-0.5 rounded mt-0.5 leading-none border border-sky-300 shadow-2xs">+ QC</span>
+                    )}
+                  </div>
                 </td>
                 <td className="px-2 py-1.5 text-slate-600 whitespace-nowrap text-xs w-24 border-r border-slate-100 border-b border-slate-100">
-                  {item.tglStr}
+                  {item.showTgl ? item.tglStr : ""}
                 </td>
                 <td className="px-1 py-1.5 text-slate-600 text-center font-mono text-[11px] whitespace-nowrap border-r border-slate-100 border-b border-slate-100 font-bold">
                   {item.jamStr || "-"}
                 </td>
-                <td className="px-1 py-1.5 font-medium text-slate-700 text-center text-xs w-12 border-r border-slate-100 border-b border-slate-100">
-                  {item.grpStr}
+                <td className={`px-1 py-1.5 text-center text-xs w-12 border-r border-slate-100 border-b border-slate-100 font-medium text-slate-700`}>
+                  {item.showGrp ? item.grpStr : ""}
                 </td>
-                <td className="px-2 py-1.5 font-medium text-slate-700 leading-tight text-xs w-28 border-r border-slate-100 border-b border-slate-100">
-                  {item.oprStr}
+                <td className={`px-2 py-1.5 leading-tight text-xs w-28 border-r border-slate-100 border-b border-slate-100 ${(item.hasIstirahat && !item.showOpr) ? "italic font-bold" : "font-medium text-slate-700"}`}>
+                  {item.showOpr ? (
+                    item.oprStr
+                  ) : item.hasIstirahat ? (
+                    item.isMasuk ? (
+                      <span className="text-emerald-700 font-bold italic tracking-wide">
+                        {item.isIstirahatFinish ? "Masuk / FINISH" : "Masuk"}
+                      </span>
+                    ) : (
+                      <span className="text-amber-700 font-bold italic tracking-wide">
+                        {item.isIstirahatFinish ? "Istirahat / FINISH" : "Istirahat"}
+                      </span>
+                    )
+                  ) : (
+                    ""
+                  )}
                 </td>
                 <td className="px-1 py-1.5 text-center font-bold text-slate-800 text-xs w-14 border-r border-slate-100 border-b border-slate-100">
                   {item.meterDisplay}
                 </td>
-                <td className="px-1 py-1.5 text-center font-bold text-sm w-14 border-r border-slate-100 border-b border-slate-100">
+                <td className="px-1 py-1.5 text-center w-14 border-r border-slate-100 border-b border-slate-100">
+                  {(() => {
+                    if (item.isStartRow || item.cacatDisplay === "START") return null;
+                    if (item.hasIstirahat || item.cacatDisplay === "ISTIRAHAT" || item.cacatDisplay === "FINISH" || item.cacatDisplay?.toUpperCase().includes("FINISH")) {
+                      return null;
+                    }
+                    if (hasRealError || isRowQcModified) {
+                      return <XCircle className="w-4 h-4 text-rose-500 inline-block" />;
+                    }
+                    return <CheckCircle2 className="w-4 h-4 text-emerald-500 inline-block" />;
+                  })()}
                 </td>
-                <td className="px-3 py-1.5 text-[11px] font-medium text-slate-400 whitespace-pre leading-tight border-r border-slate-100 border-b border-slate-100">
-                  START
+                <td className={`px-3 py-1.5 text-[11px] font-medium whitespace-pre leading-tight border-r border-slate-100 border-b border-slate-100 ${item.hasIstirahat ? 'text-slate-500' : 'text-slate-700'}`}>
+                  {Boolean(item.hasIstirahat || item.hasIstirahatRaw || (item.keterangan_cacat && item.keterangan_cacat.toUpperCase().includes("ISTIRAHAT")) || (item.detail_masalah && item.detail_masalah.toUpperCase().includes("ISTIRAHAT"))) && (
+                    <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                      {(item.backupOpName && item.backupOpName.trim().toLowerCase() !== (item.oprStr || "").trim().toLowerCase()) ? (
+                        <span className="text-slate-700 font-bold">{item.backupOpName}</span>
+                      ) : item.showOpr ? (
+                        <span className="text-slate-700 font-bold">ISTIRAHAT</span>
+                      ) : (
+                        <span className="text-slate-700 font-bold">{item.backupOpName || "-"}</span>
+                      )}
+                      {item.isIstirahatFinish && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs tracking-wider">
+                          FINISH {item.isLastItemOfTable && Boolean(hasNext) ? "(SELESAI POTONGAN)" : ""}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {parsedCacatItems.length > 0 ? (
+                    <div className="flex flex-col gap-0.5">
+                      {parsedCacatItems.map((cItem: any, idx: number) => {
+                        const numPrefix = parsedCacatItems.length > 1 ? `${idx + 1}. ` : "";
+                        return (
+                          <div
+                            key={idx}
+                            className={
+                              cItem.text.toUpperCase() === "FINISH"
+                                ? "text-slate-700 font-bold"
+                                : cItem.isLineQc
+                                  ? "text-[#0070bc] font-semibold"
+                                  : isGagalCacatOnly
+                                    ? "text-slate-500 font-medium"
+                                    : "text-rose-600 font-medium"
+                            }
+                          >
+                            {numPrefix}{cItem.text}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    !item.hasIstirahat && <span className="text-slate-400">-</span>
+                  )}
                 </td>
-                <td className="px-1 py-1.5 text-center text-[11px] font-medium text-slate-400 border-r border-slate-100 border-b border-slate-100">
-                  -
+                <td className={`px-1 py-1.5 text-center text-[11px] font-bold border-r border-slate-100 border-b border-slate-100 ${item.downtimeDisplay && item.downtimeDisplay !== "-" ? "text-rose-600" : "text-slate-400"}`}>
+                  {item.downtimeDisplay || "-"}
                 </td>
                 <td className="px-1 py-1.5 text-center w-12 border-b border-slate-100">
-                  <div className="flex items-center justify-center gap-1">
-                    {item.header_id && (
-                      <button
-                        type="button"
-                        onClick={() => setEditingRowItem(item)}
-                        className="inline-flex items-center justify-center p-1.5 rounded hover:bg-sky-100 text-[#0070bc] transition-colors cursor-pointer"
-                        title="Edit Start Meter"
-                      >
-                        <Edit className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {setDetailToDelete && item.db_id && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isStartSelected && onRequestBulkDelete) {
-                            onRequestBulkDelete();
-                          } else {
-                            setDetailToDelete({
-                              id: item.db_id,
-                              isMeter: true,
-                              name: `Sesi Awal (${item.oprStr || "Operator"}) - ${item.meterDisplay || "0"} Meter`,
-                            });
-                          }
-                        }}
-                        className={`inline-flex items-center justify-center p-1.5 rounded transition-colors cursor-pointer ${
-                          isStartSelected
-                            ? "bg-rose-600 text-white hover:bg-rose-700 shadow-xs"
-                            : "hover:bg-rose-100 text-rose-600"
-                        }`}
-                        title={
-                          isStartSelected
-                            ? `Hapus ${selectedDetailIds?.length} data terpilih bersamaan`
-                            : "Hapus Sesi Awal Operator Ini"
-                        }
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            );
-          }
-
-          let hasRealError = false;
-          if (item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
-            hasRealError = item.production_defects.some((d: any) => {
-              const k = (d.kategori || "").toUpperCase().trim();
-              const det = (d.detail || "").toUpperCase().trim();
-              if (k.includes("ISTIRAHAT") || det.includes("ISTIRAHAT")) return false;
-              if (det.includes("GAGAL CACAT") || k === "G") return false;
-              return true;
-            });
-          } else {
-            const katStr = (item.kategori_masalah || "").toUpperCase().trim();
-            const detStr = (item.detail_masalah || "").toUpperCase().trim();
-            if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
-              hasRealError = true;
-            }
-            if (detStr && !detStr.includes("ISTIRAHAT") && !detStr.includes("START") && !detStr.includes("FINISH") && !detStr.includes("GAGAL CACAT")) {
-              hasRealError = true;
-            }
-          }
-          if ((item.keterangan_cacat || "").includes("[TAMBAHAN QC]") || item.hasTambahanQC) {
-            hasRealError = true;
-          }
-
-          // Fallback check dari cacatDisplay jika terdapat temuan cacat riil
-          if (!hasRealError && item.cacatDisplay && item.cacatDisplay !== "-" && item.cacatDisplay !== "START" && item.cacatDisplay !== "FINISH" && !item.hasIstirahat) {
-            const upper = item.cacatDisplay.toUpperCase();
-            if (!upper.includes("GAGAL CACAT") && !upper.includes("ISTIRAHAT")) {
-              hasRealError = true;
-            }
-          }
-
-          const isGagalCacatOnly = (
-            (item.detail_masalah || "").toUpperCase().includes("GAGAL CACAT") ||
-            (item.keterangan_cacat || "").toUpperCase().includes("GAGAL CACAT") ||
-            (item.kategori_masalah || "").toUpperCase() === "G" ||
-            (item.production_defects && item.production_defects.some((d: any) => (d.detail || "").toUpperCase().includes("GAGAL CACAT") || (d.kategori || "").toUpperCase() === "G")) ||
-            (item.cacatDisplay && item.cacatDisplay.toUpperCase().includes("GAGAL CACAT"))
-          ) && !hasRealError;
-
-          const hasMeterDefect = hasRealError;
-          const isRowQcModified = item.hasTambahanQC || !!item.keterangan_cacat?.includes("[TAMBAHAN QC]") || !!item.keterangan_cacat?.includes("[TAMBAHAN MENDING]");
-          const isSelected = !!(selectedDetailIds && item.db_id && selectedDetailIds.includes(item.db_id));
-
-          const rowBgClass = isSelected
-            ? "bg-rose-50/70 hover:bg-rose-100/60 border-y border-rose-200"
-            : isRowQcModified
-            ? "bg-sky-50/90 hover:bg-sky-100/60 border-y border-sky-200"
-            : item.isMasuk
-            ? "bg-emerald-50/30 hover:bg-emerald-100/30"
-            : item.hasIstirahat
-            ? "bg-amber-50/30 hover:bg-amber-100/30"
-            : "hover:bg-slate-50";
-
-          const cacatRawLines = (item.cacatDisplay && item.cacatDisplay !== "-")
-            ? item.cacatDisplay.split("\n").map((l: string) => l.trim()).filter(Boolean)
-            : [];
-
-          const parsedCacatItems = cacatRawLines.map((line: string) => {
-            const isLineQc = line.includes("[QC]") || line.includes("[TAMBAHAN QC]") || line.includes("[TAMBAHAN MENDING]") || item.hasTambahanQC;
-            const cleanText = line
-              .replace(/\[QC\]/gi, "")
-              .replace(/\[TAMBAHAN QC\]/gi, "")
-              .replace(/\[TAMBAHAN MENDING\]/gi, "")
-              .replace(/^([A-Z0-9]\s*[-.]\s*|\d+\.\s*|\d+-\s*)/i, "")
-              .trim();
-            return { isLineQc, text: cleanText };
-          }).filter((c: any) => c.text.length > 0 && c.text !== "-");
-
-          return (
-            <tr key={item.id || index} className={`${rowBgClass} transition-colors`}>
-              {onToggleSelectDetail && (
-                <td className={`px-1 py-1.5 text-center text-xs border-r border-slate-100 border-b border-slate-100 ${isSelected ? "bg-rose-100/80" : ""}`}>
-                  {item.db_id && !item.isStartRow && item.cacatDisplay !== "START" ? (
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() => onToggleSelectDetail(item.db_id)}
-                      className="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
-                    />
-                  ) : (
-                    <span className="text-slate-300">-</span>
-                  )}
-                </td>
-              )}
-              <td className={`px-1 py-1.5 font-bold text-slate-800 text-center text-xs w-7 border-r border-slate-100 border-b border-slate-100 ${isSelected ? "bg-rose-100/80" : isRowQcModified ? "bg-sky-100/70" : ""}`}>
-                <div className="flex flex-col items-center justify-center">
-                  <span>{item.displayNo}</span>
-                  {isRowQcModified && (
-                    <span className="block text-[8px] font-black bg-sky-100 text-[#0070bc] px-1 py-0.5 rounded mt-0.5 leading-none border border-sky-300 shadow-2xs">+ QC</span>
-                  )}
-                </div>
-              </td>
-              <td className="px-2 py-1.5 text-slate-600 whitespace-nowrap text-xs w-24 border-r border-slate-100 border-b border-slate-100">
-                {item.showTgl ? item.tglStr : ""}
-              </td>
-              <td className="px-1 py-1.5 text-slate-600 text-center font-mono text-[11px] whitespace-nowrap border-r border-slate-100 border-b border-slate-100 font-bold">
-                {item.jamStr || "-"}
-              </td>
-              <td className={`px-1 py-1.5 text-center text-xs w-12 border-r border-slate-100 border-b border-slate-100 font-medium text-slate-700`}>
-                {item.showGrp ? item.grpStr : ""}
-              </td>
-              <td className={`px-2 py-1.5 leading-tight text-xs w-28 border-r border-slate-100 border-b border-slate-100 ${(item.hasIstirahat && !item.showOpr) ? "italic font-bold" : "font-medium text-slate-700"}`}>
-                {item.showOpr ? (
-                  item.oprStr
-                ) : item.hasIstirahat ? (
-                  item.isMasuk ? (
-                    <span className="text-emerald-700 font-bold italic tracking-wide">
-                      {item.isIstirahatFinish ? "Masuk / FINISH" : "Masuk"}
-                    </span>
-                  ) : (
-                    <span className="text-amber-700 font-bold italic tracking-wide">
-                      {item.isIstirahatFinish ? "Istirahat / FINISH" : "Istirahat"}
-                    </span>
-                  )
-                ) : (
-                  ""
-                )}
-              </td>
-              <td className="px-1 py-1.5 text-center font-bold text-slate-800 text-xs w-14 border-r border-slate-100 border-b border-slate-100">
-                {item.meterDisplay}
-              </td>
-              <td className="px-1 py-1.5 text-center w-14 border-r border-slate-100 border-b border-slate-100">
-                {(() => {
-                  if (item.isStartRow || item.cacatDisplay === "START") return null;
-                  if (item.hasIstirahat || item.cacatDisplay === "ISTIRAHAT" || item.cacatDisplay === "FINISH" || item.cacatDisplay?.toUpperCase().includes("FINISH")) {
-                    return null;
-                  }
-                  if (hasRealError || isRowQcModified) {
-                    return <XCircle className="w-4 h-4 text-rose-500 inline-block" />;
-                  }
-                  return <CheckCircle2 className="w-4 h-4 text-emerald-500 inline-block" />;
-                })()}
-              </td>
-              <td className={`px-3 py-1.5 text-[11px] font-medium whitespace-pre leading-tight border-r border-slate-100 border-b border-slate-100 ${item.hasIstirahat ? 'text-slate-500' : 'text-slate-700'}`}>
-                {Boolean(item.hasIstirahat || item.hasIstirahatRaw || (item.keterangan_cacat && item.keterangan_cacat.toUpperCase().includes("ISTIRAHAT")) || (item.detail_masalah && item.detail_masalah.toUpperCase().includes("ISTIRAHAT"))) && (
-                  <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
-                    {(item.backupOpName && item.backupOpName.trim().toLowerCase() !== (item.oprStr || "").trim().toLowerCase()) ? (
-                      <span className="text-slate-700 font-bold">{item.backupOpName}</span>
-                    ) : item.showOpr ? (
-                      <span className="text-slate-700 font-bold">ISTIRAHAT</span>
-                    ) : (
-                      <span className="text-slate-700 font-bold">{item.backupOpName || "-"}</span>
-                    )}
-                    {item.isIstirahatFinish && (
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs tracking-wider">
-                        FINISH {item.isLastItemOfTable && Boolean(hasNext) ? "(SELESAI POTONGAN)" : ""}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {parsedCacatItems.length > 0 ? (
-                  <div className="flex flex-col gap-0.5">
-                    {parsedCacatItems.map((cItem: any, idx: number) => {
-                      const numPrefix = parsedCacatItems.length > 1 ? `${idx + 1}. ` : "";
-                      return (
-                        <div
-                          key={idx}
-                          className={
-                            cItem.text.toUpperCase() === "FINISH"
-                              ? "text-slate-700 font-bold"
-                              : cItem.isLineQc
-                              ? "text-[#0070bc] font-semibold"
-                              : isGagalCacatOnly
-                              ? "text-slate-500 font-medium"
-                              : "text-rose-600 font-medium"
-                          }
-                        >
-                          {numPrefix}{cItem.text}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  !item.hasIstirahat && <span className="text-slate-400">-</span>
-                )}
-              </td>
-               <td className={`px-1 py-1.5 text-center text-[11px] font-bold border-r border-slate-100 border-b border-slate-100 ${item.downtimeDisplay && item.downtimeDisplay !== "-" ? "text-rose-600" : "text-slate-400"}`}>
-                 {item.downtimeDisplay || "-"}
-               </td>
-               <td className="px-1 py-1.5 text-center w-12 border-b border-slate-100">
                   <div className="flex items-center justify-center gap-1">
                     {item.header_id && !item.isStartRow && (
                       <button
@@ -1427,11 +1437,10 @@ export default function MeterHistoryTable({
                             });
                           }
                         }}
-                        className={`inline-flex items-center justify-center p-1.5 rounded transition-colors cursor-pointer ${
-                          isSelected
+                        className={`inline-flex items-center justify-center p-1.5 rounded transition-colors cursor-pointer ${isSelected
                             ? "bg-rose-600 text-white hover:bg-rose-700 shadow-xs"
                             : "hover:bg-rose-100 text-rose-600"
-                        }`}
+                          }`}
                         title={
                           isSelected
                             ? `Hapus ${selectedDetailIds?.length} data terpilih bersamaan`
@@ -1442,44 +1451,44 @@ export default function MeterHistoryTable({
                       </button>
                     )}
                   </div>
-               </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
 
-    <QuickEditMeterModal
-      isOpen={Boolean(editingRowItem)}
-      rowItem={editingRowItem}
-      onClose={() => setEditingRowItem(null)}
-      onSuccess={() => {
-        setEditingRowItem(null);
-        if (onDataUpdated) onDataUpdated();
-        else if (onRefresh) onRefresh();
-        else router.refresh();
-      }}
-    />
-
-    {addFinishModalData && (
-      <AddMissingFinishModal
-        isOpen={addFinishModalData.isOpen}
-        onClose={() => setAddFinishModalData(null)}
-        nomorMc={header.nomor_mc || ""}
-        potonganKe={header.potongan_ke || ""}
-        operatorName={addFinishModalData.operatorName}
-        groupName={addFinishModalData.groupName}
-        lastRecordedMeter={addFinishModalData.lastRecordedMeter}
-        suggestedFinishMeter={addFinishModalData.suggestedFinishMeter}
-        defaultDate={addFinishModalData.defaultDate}
+      <QuickEditMeterModal
+        isOpen={Boolean(editingRowItem)}
+        rowItem={editingRowItem}
+        onClose={() => setEditingRowItem(null)}
         onSuccess={() => {
-          setAddFinishModalData(null);
+          setEditingRowItem(null);
           if (onDataUpdated) onDataUpdated();
           else if (onRefresh) onRefresh();
           else router.refresh();
         }}
       />
-    )}
+
+      {addFinishModalData && (
+        <AddMissingFinishModal
+          isOpen={addFinishModalData.isOpen}
+          onClose={() => setAddFinishModalData(null)}
+          nomorMc={header.nomor_mc || ""}
+          potonganKe={header.potongan_ke || ""}
+          operatorName={addFinishModalData.operatorName}
+          groupName={addFinishModalData.groupName}
+          lastRecordedMeter={addFinishModalData.lastRecordedMeter}
+          suggestedFinishMeter={addFinishModalData.suggestedFinishMeter}
+          defaultDate={addFinishModalData.defaultDate}
+          onSuccess={() => {
+            setAddFinishModalData(null);
+            if (onDataUpdated) onDataUpdated();
+            else if (onRefresh) onRefresh();
+            else router.refresh();
+          }}
+        />
+      )}
     </>
   );
 }

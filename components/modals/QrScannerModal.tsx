@@ -71,8 +71,8 @@ export function parseDjiQrPayload(rawText: string): ParsedDjiQr {
     }
   }
 
-  // 3. Fallback teks ringkas: "MC R14 / POT 2", "R14/2", "R14-2"
-  const shortMatch = trimmed.match(/(?:MC\s*)?([RT][0-9A-Z]+)\s*(?:\/|-|\s+POT(?:ONGAN)?\s*|\s+)\s*(\d+)/i);
+  // 3. Fallback teks ringkas: "MC R14 / POT 2", "R14/2", "R14-2", "MC-01/2"
+  const shortMatch = trimmed.match(/(?:MC\s*)?(MC-[0-9A-Z]+|[RT][0-9A-Z]+)\s*(?:\/|-|\s+POT(?:ONGAN)?\s*|\s+)\s*(\d+)/i);
   if (shortMatch) {
     result.nomor_mc = shortMatch[1].toUpperCase();
     result.potongan_ke = String(parseInt(shortMatch[2], 10));
@@ -82,11 +82,20 @@ export function parseDjiQrPayload(rawText: string): ParsedDjiQr {
   return result;
 }
 
+export interface QrScanFeedback {
+  status?: "ok" | "warning" | "error";
+  message?: string;
+}
+
 interface QrScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onScanSuccess: (parsed: ParsedDjiQr) => void;
+  onScanSuccess: (parsed: ParsedDjiQr) => void | QrScanFeedback;
   title?: string;
+  subtitle?: string;
+  successSubtext?: string;
+  continuous?: boolean;
+  continuousActionLabel?: string;
 }
 
 export default function QrScannerModal({
@@ -94,6 +103,10 @@ export default function QrScannerModal({
   onClose,
   onScanSuccess,
   title = "Scan QR Potongan Kain",
+  subtitle = "Arahkan kamera atau pilih foto QR dari galeri",
+  successSubtext = "Memuat data riwayat...",
+  continuous = false,
+  continuousActionLabel = "Selesai Scan",
 }: QrScannerModalProps) {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isPermissionPermanentlyDenied, setIsPermissionPermanentlyDenied] = useState<boolean>(false);
@@ -102,10 +115,13 @@ export default function QrScannerModal({
   const [fileError, setFileError] = useState<string | null>(null);
   const [manualInput, setManualInput] = useState<string>("");
   const [scanSuccessMsg, setScanSuccessMsg] = useState<string | null>(null);
+  const [scanFeedbackStatus, setScanFeedbackStatus] = useState<"ok" | "warning" | "error">("ok");
+  const [continuousScanCount, setContinuousScanCount] = useState<number>(0);
 
   const scannerRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hasScannedRef = useRef<boolean>(false);
+  const continuousCooldownRef = useRef<NodeJS.Timeout | null>(null);
   const readerId = "dji-qr-camera-reader";
   const fileReaderId = "dji-qr-file-reader";
 
@@ -132,7 +148,7 @@ export default function QrScannerModal({
     if (hasScannedRef.current) return;
     const parsed = parseDjiQrPayload(decodedText);
     if (!parsed.nomor_mc && !parsed.potongan_ke && !parsed.design_id) {
-      setCameraError("QR terbaca, namun bukan format label potongan PT DJI.");
+      setCameraError("QR/Barcode terbaca, namun bukan format label potongan PT DJI.");
       return;
     }
 
@@ -144,6 +160,30 @@ export default function QrScannerModal({
       .filter(Boolean)
       .join(" • ");
 
+    if (continuous) {
+      const feedback = onScanSuccess(parsed);
+      const status = (feedback && typeof feedback === "object" && feedback.status) || "ok";
+      const message =
+        (feedback && typeof feedback === "object" && feedback.message) ||
+        summary ||
+        "QR Berhasil Terbaca";
+
+      setScanFeedbackStatus(status);
+      setScanSuccessMsg(message);
+      setManualInput("");
+      if (status === "ok") {
+        setContinuousScanCount((c) => c + 1);
+      }
+
+      if (continuousCooldownRef.current) clearTimeout(continuousCooldownRef.current);
+      continuousCooldownRef.current = setTimeout(() => {
+        setScanSuccessMsg(null);
+        hasScannedRef.current = false;
+      }, 1150);
+      return;
+    }
+
+    setScanFeedbackStatus("ok");
     setScanSuccessMsg(summary || "QR Berhasil Terbaca");
     await stopScanner();
 
@@ -272,14 +312,18 @@ export default function QrScannerModal({
       setManualInput("");
       setFileError(null);
       setIsScanningFile(false);
+      setScanSuccessMsg(null);
+      setContinuousScanCount(0);
       const timer = setTimeout(() => {
         startCamera();
       }, 120);
       return () => {
         clearTimeout(timer);
+        if (continuousCooldownRef.current) clearTimeout(continuousCooldownRef.current);
         stopScanner();
       };
     } else {
+      if (continuousCooldownRef.current) clearTimeout(continuousCooldownRef.current);
       stopScanner();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -370,7 +414,7 @@ export default function QrScannerModal({
                 {title}
               </h3>
               <p className="text-[11px] text-slate-500 font-medium">
-                Arahkan kamera atau pilih foto QR dari galeri
+                {subtitle}
               </p>
             </div>
           </div>
@@ -409,10 +453,24 @@ export default function QrScannerModal({
             )}
 
             {scanSuccessMsg && (
-              <div className="absolute inset-0 bg-emerald-600/95 flex flex-col items-center justify-center text-white gap-2 p-4 text-center z-20">
-                <CheckCircle2 className="w-10 h-10" />
+              <div
+                className={`absolute inset-0 flex flex-col items-center justify-center text-white gap-2 p-4 text-center z-20 ${
+                  scanFeedbackStatus === "error"
+                    ? "bg-rose-600/95"
+                    : scanFeedbackStatus === "warning"
+                    ? "bg-amber-600/95"
+                    : "bg-emerald-600/95"
+                }`}
+              >
+                {scanFeedbackStatus === "error" || scanFeedbackStatus === "warning" ? (
+                  <AlertCircle className="w-10 h-10" />
+                ) : (
+                  <CheckCircle2 className="w-10 h-10" />
+                )}
                 <div className="text-sm font-black">{scanSuccessMsg}</div>
-                <div className="text-[11px] opacity-90">Memuat data riwayat...</div>
+                <div className="text-[11px] opacity-90">
+                  {continuous ? "Siap scan label berikutnya..." : successSubtext}
+                </div>
               </div>
             )}
 
@@ -497,10 +555,26 @@ export default function QrScannerModal({
                 type="submit"
                 className="h-9 px-3.5 rounded-xl bg-[#0070bc] hover:bg-[#005a96] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
               >
-                Cari
+                {continuous ? "Pilih" : "Cari"}
               </button>
             </div>
           </form>
+
+          {continuous && (
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-600">
+                Berhasil di-scan sesi ini:{" "}
+                <strong className="text-[#0070bc]">{continuousScanCount}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-colors cursor-pointer"
+              >
+                {continuousActionLabel}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

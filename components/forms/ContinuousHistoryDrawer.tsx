@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { cancelMechanicDowntime } from "@/actions/mechanic-actions";
+import { readActiveSimulatedEntry, readFinalizedSimulatedBatches } from "@/lib/local-sim-block";
 import { parseAsWibDate, getShiftName, formatDurationSmart, getRemainingShiftSeconds } from "@/lib/shift-utils";
 
 interface ContinuousHistoryDrawerProps {
@@ -124,9 +125,42 @@ export default function ContinuousHistoryDrawer({
       const potQuery = (filterMcOnly && filterPotonganOnly) ? currentPotonganKe : undefined;
       const res = await getRecentShiftInputHistory(mcQuery, 50, panelType, potQuery);
 
-      if (res.success && res.data) {
-        setHistoryItems(res.data);
+      const dbItems: any[] = res.success && Array.isArray(res.data) ? res.data : [];
+
+      // Gabungkan data Simulasi Lokal (jika ada & cocok filter) agar langsung terlihat di drawer
+      const simPanels: any[] = [];
+      if (panelType !== "METERAN") {
+        const activeSim = readActiveSimulatedEntry()?.batch;
+        const finalizedSims = readFinalizedSimulatedBatches();
+        const allSimBatches = [
+          ...(activeSim ? [activeSim] : []),
+          ...finalizedSims,
+        ];
+
+        const normalizeMc = (val: string) => {
+          const clean = val.trim().toUpperCase();
+          const m = clean.match(/^R0*(\d+)$/);
+          return m ? `R${parseInt(m[1], 10)}` : clean;
+        };
+
+        const seenSimIds = new Set<string>();
+        allSimBatches.forEach((b: any) => {
+          if (!b || !Array.isArray(b.panels)) return;
+          if (mcQuery && normalizeMc(String(b.nomor_mc || "")) !== normalizeMc(String(mcQuery))) {
+            return;
+          }
+          if (potQuery !== undefined && potQuery !== "" && String(b.potongan_ke ?? "") !== String(potQuery)) {
+            return;
+          }
+          b.panels.forEach((sp: any) => {
+            if (!sp?.id || seenSimIds.has(sp.id)) return;
+            seenSimIds.add(sp.id);
+            simPanels.push({ ...sp, is_simulated_local: true });
+          });
+        });
       }
+
+      setHistoryItems([...simPanels, ...dbItems]);
     } catch (e) {
       console.error("Gagal memuat riwayat shift:", e);
     } finally {
@@ -460,7 +494,13 @@ export default function ContinuousHistoryDrawer({
               });
 
               const sortedPcsKeys = Object.keys(pcsGroups).sort((a, b) => parseInt(a) - parseInt(b));
-              if (sortedPcsKeys.length === 0) return null;
+              const specialPanelsCount = deduplicatedPanels.filter((p: any) =>
+                p.panel_no === "Downtime Mekanik (Direct)" ||
+                p.panel_no === "BERHENTI" ||
+                p.pcs === 0 ||
+                p.pcs === "0"
+              ).length;
+              if (sortedPcsKeys.length === 0 && specialPanelsCount === 0) return null;
 
               const isMeterReport = panelType === "METERAN" || (panelType === "ALL" && historyItems.some((p: any) => p.panel_no === "METERAN"));
 
@@ -508,6 +548,7 @@ export default function ContinuousHistoryDrawer({
                     </div>
                   )}
 
+                  {sortedPcsKeys.length > 0 && (
                   <div className="w-full overflow-x-auto pb-4 custom-scrollbar bg-slate-50/50 p-2 sm:p-3 rounded-xl border border-slate-200">
                   <div className="flex w-max min-w-full gap-6 items-start">
                     {sortedPcsKeys.map((pcsKey) => {
@@ -546,6 +587,7 @@ export default function ContinuousHistoryDrawer({
                     })}
                   </div>
                 </div>
+                  )}
 
                 {/* Render Laporan Downtime Khusus dengan Opsi Hapus untuk Kepala Shift / Admin */}
                 {(() => {
@@ -568,6 +610,7 @@ export default function ContinuousHistoryDrawer({
                     } catch (e) {}
 
                     if (dtEvents && dtEvents.length > 0) {
+                      const isSimRow = Boolean(mp.is_simulated_local || String(mp.id || "").startsWith("sim-"));
                       dtEvents.forEach((ev: any, idx: number) => {
                         const rawTime = ev.waktu || ev.timestamp || mp.tanggal_jam || mp.created_at;
                         const timeStr = formatWibTime(rawTime);
@@ -575,10 +618,15 @@ export default function ContinuousHistoryDrawer({
                           ev.problems.forEach((p: any, pIdx: number) => {
                             const detailText = (p.details && Array.isArray(p.details)) ? p.details.join(", ") : (p.details || ev.detail || "-");
                             const blokText = p.blok ? ` (Blok: ${p.blok})` : (ev.blok ? ` (Blok: ${ev.blok})` : "");
-                            const durSec = ev.durasiDetik || mp.total_downtime_detik || (isStopRow ? (getRemainingShiftSeconds(rawTime) || 28800) : 0);
+                            const actDur = Array.isArray(ev.activities) && ev.activities[pIdx]?.durasiDetik
+                              ? ev.activities[pIdx].durasiDetik
+                              : ev.durasiDetik;
+                            const durSec = actDur || mp.total_downtime_detik || (isStopRow ? (getRemainingShiftSeconds(rawTime) || 28800) : 0);
                             specialRows.push({
                               id: `${mp.id}-${idx}-${pIdx}`,
                               headerId: mp.id,
+                              isSimulatedLocal: isSimRow,
+                              isDraft: Boolean(ev.isDraft),
                               timeStr,
                               dateStr,
                               penanggungJawab: cleanPenanggungJawab(ev.dikerjakanOleh || mp.pic || mp.operators?.nama_operator),
@@ -596,6 +644,8 @@ export default function ContinuousHistoryDrawer({
                           specialRows.push({
                             id: `${mp.id}-${idx}`,
                             headerId: mp.id,
+                            isSimulatedLocal: isSimRow,
+                            isDraft: Boolean(ev.isDraft),
                             timeStr,
                             dateStr,
                             penanggungJawab: cleanPenanggungJawab(ev.dikerjakanOleh || mp.pic || mp.operators?.nama_operator),
@@ -737,15 +787,25 @@ export default function ContinuousHistoryDrawer({
                                 </div>
                               </div>
 
-                              {/* Kanan: Badge Durasi & Tombol Hapus */}
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              {/* Kanan: Badge Simulasi/Draft, Durasi & Tombol Hapus */}
+                              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                {row.isSimulatedLocal && (
+                                  <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 border border-violet-200 text-[9px] font-black uppercase">
+                                    Simulasi
+                                  </span>
+                                )}
+                                {row.isDraft && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-black uppercase">
+                                    Berjalan
+                                  </span>
+                                )}
                                 <div className="flex items-center gap-1 px-2 py-0.5 rounded-md border shrink-0 bg-rose-50 text-rose-700 border-rose-200">
                                   <Clock className="w-3 h-3 shrink-0" />
                                   <span className="text-[11px] font-black whitespace-nowrap">{row.durasiDisplay}</span>
                                 </div>
 
                                 {/* Tombol Hapus Khusus Kepala Shift / Admin */}
-                                {isKepalaShiftOrAdmin && row.headerId && (
+                                {!row.isSimulatedLocal && isKepalaShiftOrAdmin && row.headerId && (
                                   <button
                                     type="button"
                                     disabled={deletingHeaderId === row.headerId}

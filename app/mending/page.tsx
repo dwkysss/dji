@@ -841,18 +841,19 @@ export default function MendingPage() {
     const isMeteran = pNo === "METERAN" || (item.meter_kain !== null && item.meter_kain !== undefined && String(item.meter_kain).trim() !== "");
     const isGagalCacat = isPanelGagalCacatAja(item);
 
+    // Pengecekan status BS (panel BS eksplisit dari produksi/QC tetap diprioritaskan di atas Gagal Cacat)
+    const isProductionBS = isSisa || item.kategori_masalah === "BS" || pNo.includes("(BS)");
+    const isPanelZeroYieldBS = !isMeteran && !isGagalCacat && item.jml_hasil_produksi === 0;
+    const isExplicitBS = isProductionBS || item.final_inspection_id === 4 || item.status_inspeksi === "BS" || isPanelZeroYieldBS;
+
+    if (isExplicitBS) return "BS";
+
     // Jika QC sudah meloloskan (Ceklis / Grade 1 atau 2)
     const isQCPassed = item.final_inspection_id === 1 || item.final_inspection_id === 2 || item.status_inspeksi === "Ceklis";
     if (isQCPassed) return "A";
 
     // Jika Gagal Cacat (false alarm), default selalu Grade A
     if (isGagalCacat) return "A";
-
-    // Pengecekan status BS
-    const isExplicitBS = isSisa || item.final_inspection_id === 4 || item.status_inspeksi === "BS" || item.kategori_masalah === "BS" || pNo.includes("(BS)");
-    const isPanelZeroYieldBS = !isMeteran && item.jml_hasil_produksi === 0;
-
-    if (isExplicitBS || isPanelZeroYieldBS) return "BS";
 
     const isQCSilang = item.final_inspection_id === 3 || item.status_inspeksi === "Silang";
     if (isQCSilang) return "B";

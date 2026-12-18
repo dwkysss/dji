@@ -124,6 +124,163 @@ const calculateDurationStr = (start?: string | null, finish?: string | null, pau
 
 import { calculateOverallGradeData, isBsAwalAkhir } from "@/lib/mending-grade-utils";
 
+const hasOperatorProductionDefect = (det: any): boolean => {
+  if (!det) return false;
+
+  const isNonDefectToken = (raw: string) => {
+    const t = raw.toUpperCase().trim();
+    return (
+      !t ||
+      t.includes("[QC]") ||
+      t.includes("[TAMBAHAN QC]") ||
+      t.includes("[TAMBAHAN MENDING]") ||
+      t.includes("GAGAL CACAT") ||
+      t.includes("ISTIRAHAT") ||
+      t === "START" ||
+      t === "FINISH" ||
+      t.includes("SISA AWAL") ||
+      t.includes("SISA AKHIR") ||
+      t.includes("SISA POTONGAN") ||
+      t.includes("POTONGAN AWAL") ||
+      t.includes("POTONGAN AKHIR") ||
+      t.includes("OPLOS SHIFT") ||
+      t.includes("GANTI OPERATOR")
+    );
+  };
+
+  if (Array.isArray(det.production_defects) && det.production_defects.length > 0) {
+    return det.production_defects.some((d: any) => {
+      const k = String(d.kategori || "").toUpperCase().trim();
+      const dt = String(d.detail || "");
+      if (k === "G" || k.includes("ISTIRAHAT")) return false;
+      return !isNonDefectToken(dt);
+    });
+  }
+
+  const detStr = String(det.detail_masalah || "").trim();
+  if (detStr) {
+    const tokens = detStr
+      .split(/[,|]/)
+      .map((t) => t.replace(/\(Titik:\s*[A-Za-z0-9\s.\-]+\)/gi, "").trim())
+      .filter((t) => !isNonDefectToken(t));
+    return tokens.length > 0;
+  }
+
+  const katStr = String(det.kategori_masalah || "").toUpperCase().trim();
+  if (katStr) {
+    const cats = katStr
+      .split(",")
+      .map((c) => c.trim())
+      .filter((c) => c && c !== "G" && c !== "BS" && c !== "X" && !c.includes("ISTIRAHAT") && !c.includes("GAGAL CACAT"));
+    return cats.length > 0;
+  }
+
+  return false;
+};
+
+const calculatePcsSummaryMetrics = (pcs: any, items: any[], isMeter: boolean) => {
+  let prodA: number | string = 0;
+  let prodB: number | string = 0;
+  let prodBS: number | string = 0;
+  let inspectA: number | string = 0;
+  let inspectB: number | string = 0;
+  let inspectBS: number | string = 0;
+  let totalMeterSum = 0;
+
+  const validItems = (items || []).filter((i: any) => {
+    if (!i || i.isTotalRow) return false;
+    const isDel =
+      !!i.is_deleted ||
+      i.detail?.is_deleted ||
+      i.detail?.status_inspeksi === "Dihapus" ||
+      i.detail?.status_mending === "Dihapus" ||
+      (i.detail?.keterangan_cacat || "").includes("[DIHAPUS]") ||
+      (i.detail?.detail_masalah || "").includes("PANEL DIHAPUS");
+    return !isDel;
+  });
+
+  if (isMeter) {
+    pcs.displayItems?.forEach((di: any) => {
+      if (di.isTotalRow && di.totalMeter) {
+        const m = parseFloat(di.totalMeter);
+        if (!isNaN(m)) totalMeterSum += m;
+      }
+    });
+
+    const defectItemsProd = (items || []).filter((i: any) => i.detail?.kategori_masalah) || [];
+    const prodBCount = defectItemsProd.length;
+    const prodBSCount =
+      (items || []).filter((i: any) => i.detail?.kategori_masalah && i.hasil_mending === "BS").length || 0;
+    prodA = `${totalMeterSum - prodBCount} Meter`;
+    prodB = prodBCount;
+    prodBS = prodBSCount;
+
+    const inspectBCount = (items || []).filter((i: any) => i.hasil_mending === "B").length || 0;
+    const inspectBSCount = (items || []).filter((i: any) => i.hasil_mending === "BS").length || 0;
+    inspectA = `${totalMeterSum - inspectBCount} Meter`;
+    inspectB = inspectBCount;
+    inspectBS = inspectBSCount;
+  } else {
+    let pA = 0;
+    let pB = 0;
+    let pBS = 0;
+
+    validItems.forEach((i: any) => {
+      const det = i.detail || {};
+      const rowNo = det.header?.panel_no || i.displayNo || "";
+      const isBs =
+        isBsAwalAkhir(i) ||
+        isBsAwalAkhir(det) ||
+        String(rowNo).toUpperCase().includes("AWAL") ||
+        String(rowNo).toUpperCase().includes("AKHIR") ||
+        String(rowNo).toUpperCase().includes("BS") ||
+        det.jml_hasil_produksi === 0 ||
+        det.kategori_masalah === "BS";
+
+      // Hanya kecualikan panel baru sisipan dari QC/Mending; panel asli yang diberi tambahan catatan [QC] tetap dihitung
+      const isPanelInsertedByQc =
+        !!det.is_inserted_qc ||
+        !!det.keterangan_cacat?.includes("[TAMBAHAN QC]") ||
+        !!det.keterangan_cacat?.includes("[TAMBAHAN MENDING]") ||
+        String(rowNo || "").toUpperCase().includes("QC");
+
+      if (isPanelInsertedByQc) {
+        return;
+      }
+
+      if (isBs) {
+        pBS++;
+        return;
+      }
+
+      if (hasOperatorProductionDefect(det)) {
+        pB++;
+      } else {
+        pA++;
+      }
+    });
+
+    prodA = pA;
+    prodB = pB;
+    prodBS = pBS;
+
+    inspectA = validItems.filter((i: any) => i.hasil_mending === "A").length;
+    inspectB = validItems.filter((i: any) => i.hasil_mending === "B").length;
+    inspectBS = validItems.filter((i: any) => i.hasil_mending === "BS").length;
+  }
+
+  return {
+    validItems,
+    totalMeterSum,
+    prodA,
+    prodB,
+    prodBS,
+    inspectA,
+    inspectB,
+    inspectBS,
+  };
+};
+
 export default function MendingProductionReportPage() {
   const [options, setOptions] = useState<{ mesins: string[], potongans: number[] }>({
     mesins: REGISTERED_MACHINES,
@@ -1023,102 +1180,15 @@ export default function MendingProductionReportPage() {
       
       const items = pcs.items || [];
       const isMeter = checkIsMeter(pcs);
-      let totalMeterSum = 0;
-      if (isMeter) {
-        pcs.displayItems?.forEach((di: any) => {
-          if (di.isTotalRow && di.totalMeter) {
-            const m = parseFloat(di.totalMeter);
-            if (!isNaN(m)) totalMeterSum += m;
-          }
-        });
-      }
-
-      let prodA: number | string = 0;
-      let prodB: number | string = 0;
-      let prodBS: number | string = 0;
-      let inspectA: number | string = 0;
-      let inspectB: number | string = 0;
-      let inspectBS: number | string = 0;
-
-      if (isMeter) {
-        const defectItemsProd = items.filter((i: any) => i.detail?.kategori_masalah) || [];
-        const prodBCount = defectItemsProd.length;
-        const prodBSCount = items.filter((i: any) => i.detail?.kategori_masalah && i.hasil_mending === "BS").length || 0;
-        prodA = `${totalMeterSum - prodBCount} Meter`;
-        prodB = prodBCount;
-        prodBS = prodBSCount;
-
-        const inspectBCount = items.filter((i: any) => i.hasil_mending === "B").length || 0;
-        const inspectBSCount = items.filter((i: any) => i.hasil_mending === "BS").length || 0;
-        inspectA = `${totalMeterSum - inspectBCount} Meter`;
-        inspectB = inspectBCount;
-        inspectBS = inspectBSCount;
-      } else {
-        const validItems = (items || []).filter((i: any) => {
-          if (!i || i.isTotalRow) return false;
-          const isDel = !!i.is_deleted || i.detail?.is_deleted || i.detail?.status_inspeksi === "Dihapus" || (i.detail?.keterangan_cacat || "").includes("[DIHAPUS]");
-          return !isDel;
-        });
-
-        let pA = 0;
-        let pB = 0;
-        let pBS = 0;
-
-        validItems.forEach((i: any) => {
-          const det = i.detail || {};
-          const rowNo = det.header?.panel_no || i.displayNo || "";
-          const isBs = isBsAwalAkhir(i) || isBsAwalAkhir(det) ||
-                       String(rowNo).toUpperCase().includes("AWAL") ||
-                       String(rowNo).toUpperCase().includes("AKHIR") ||
-                       String(rowNo).toUpperCase().includes("BS") ||
-                       det.jml_hasil_produksi === 0 ||
-                       det.status_inspeksi === "BS" ||
-                       det.kategori_masalah === "BS";
-
-          const isPanelInsertedByQc = !!det.is_inserted_qc || !!det.keterangan_cacat?.includes("[TAMBAHAN QC]") || (String(rowNo || "").includes("QC"));
-          const hasTambahanQC = !!det.detail_masalah?.includes("[QC]") || (det.production_defects && det.production_defects.some((d: any) => d.detail?.includes("[QC]")));
-          const hasTambahanMnd = !!det.keterangan_cacat?.includes("[TAMBAHAN MENDING]");
-          const isRowQcModified = isPanelInsertedByQc || hasTambahanQC || hasTambahanMnd || (!!det.keterangan_qc && det.keterangan_qc !== "-");
-
-          // Produksi: hanya menghitung baris yang TIDAK memiliki label tambahan QC
-          if (isRowQcModified) {
-            return;
-          }
-
-          if (isBs) {
-            pBS++;
-            return;
-          }
-
-          const isSilang = det.status_inspeksi ? (det.status_inspeksi === "Silang") : (
-            (det.production_defects && det.production_defects.some((d: any) => {
-              const k = (d.kategori || "").toUpperCase().trim();
-              const dt = (d.detail || "").toUpperCase().trim();
-              if (k.includes("ISTIRAHAT") || dt.includes("ISTIRAHAT") || dt.includes("GAGAL CACAT") || k === "G") return false;
-              return true;
-            })) || (
-              !!det.kategori_masalah &&
-              det.kategori_masalah !== "G" &&
-              !det.kategori_masalah.includes("ISTIRAHAT") &&
-              det.kategori_masalah !== "BS"
-            )
-          );
-
-          if (isSilang) {
-            pB++;
-          } else {
-            pA++;
-          }
-        });
-
-        prodA = pA;
-        prodB = pB;
-        prodBS = pBS;
-
-        inspectA = validItems.filter((i: any) => i.hasil_mending === "A").length;
-        inspectB = validItems.filter((i: any) => i.hasil_mending === "B").length;
-        inspectBS = validItems.filter((i: any) => i.hasil_mending === "BS").length;
-      }
+      const {
+        totalMeterSum,
+        prodA,
+        prodB,
+        prodBS,
+        inspectA,
+        inspectB,
+        inspectBS,
+      } = calculatePcsSummaryMetrics(pcs, items, isMeter);
 
       const gradeInfo = calculateOverallGradeData(items, isMeter, totalMeterSum);
       const { overallGrade, bucket, totalQty, totalCacat } = gradeInfo;
@@ -1947,104 +2017,16 @@ export default function MendingProductionReportPage() {
                   const isMeter = checkIsMeter(pcs);
                   const unit = isMeter ? 'Meter' : 'Panel';
 
-                  let prodA: number | string = 0;
-                  let prodB: number | string = 0;
-                  let prodBS: number | string = 0;
-                  let inspectA: number | string = 0;
-                  let inspectB: number | string = 0;
-                  let inspectBS: number | string = 0;
-
-                  let totalMeterSum = 0;
-
-                  const validItems = (pcs.items || []).filter((i: any) => {
-                    if (!i || i.isTotalRow) return false;
-                    const isDel = !!i.is_deleted || i.detail?.is_deleted || i.detail?.status_inspeksi === "Dihapus" || i.detail?.status_mending === "Dihapus" || (i.detail?.keterangan_cacat || "").includes("[DIHAPUS]") || (i.detail?.detail_masalah || "").includes("PANEL DIHAPUS");
-                    return !isDel;
-                  });
-
-                  if (isMeter) {
-                    // Sum total meters from all isTotalRow entries in displayItems
-                    pcs.displayItems?.forEach((di: any) => {
-                      if (di.isTotalRow && di.totalMeter) {
-                        const m = parseFloat(di.totalMeter);
-                        if (!isNaN(m)) totalMeterSum += m;
-                      }
-                    });
-
-                    // Produksi: total meter produced, and count of defect titik during production QC
-                    const defectItemsProd = pcs.items?.filter((i: any) => i.detail?.kategori_masalah) || [];
-                    const prodBCount = defectItemsProd.length;
-                    const prodBSCount = pcs.items?.filter((i: any) => i.detail?.kategori_masalah && i.hasil_mending === "BS").length || 0;
-                    prodA = `${totalMeterSum - prodBCount} Meter`; // total meter - titik cacat B
-                    prodB = prodBCount;
-                    prodBS = prodBSCount;
-
-                    // Setelah Inspect: grade A = totalMeter - inspectB, B and BS from mending result
-                    const inspectBCount = pcs.items?.filter((i: any) => i.hasil_mending === "B").length || 0;
-                    const inspectBSCount = pcs.items?.filter((i: any) => i.hasil_mending === "BS").length || 0;
-                    inspectA = `${totalMeterSum - inspectBCount} Meter`; // total meter - titik cacat B hasil mending
-                    inspectB = inspectBCount;
-                    inspectBS = inspectBSCount;
-                  } else {
-                    let pA = 0;
-                    let pB = 0;
-                    let pBS = 0;
-
-                    validItems.forEach((i: any) => {
-                      const det = i.detail || {};
-                      const rowNo = det.header?.panel_no || i.displayNo || "";
-                      const isBs = isBsAwalAkhir(i) || isBsAwalAkhir(det) ||
-                                   String(rowNo).toUpperCase().includes("AWAL") ||
-                                   String(rowNo).toUpperCase().includes("AKHIR") ||
-                                   String(rowNo).toUpperCase().includes("BS") ||
-                                   det.jml_hasil_produksi === 0 ||
-                                   det.status_inspeksi === "BS" ||
-                                   det.kategori_masalah === "BS";
-
-                      const isPanelInsertedByQc = !!det.is_inserted_qc || !!det.keterangan_cacat?.includes("[TAMBAHAN QC]") || (String(rowNo || "").includes("QC"));
-                      const hasTambahanQC = !!det.detail_masalah?.includes("[QC]") || (det.production_defects && det.production_defects.some((d: any) => d.detail?.includes("[QC]")));
-                      const hasTambahanMnd = !!det.keterangan_cacat?.includes("[TAMBAHAN MENDING]");
-                      const isRowQcModified = isPanelInsertedByQc || hasTambahanQC || hasTambahanMnd || (!!det.keterangan_qc && det.keterangan_qc !== "-");
-
-                      // Produksi: hanya menghitung baris yang TIDAK memiliki label tambahan QC
-                      if (isRowQcModified) {
-                        return;
-                      }
-
-                      if (isBs) {
-                        pBS++;
-                        return;
-                      }
-
-                      const isSilang = det.status_inspeksi ? (det.status_inspeksi === "Silang") : (
-                        (det.production_defects && det.production_defects.some((d: any) => {
-                          const k = (d.kategori || "").toUpperCase().trim();
-                          const dt = (d.detail || "").toUpperCase().trim();
-                          if (k.includes("ISTIRAHAT") || dt.includes("ISTIRAHAT") || dt.includes("GAGAL CACAT") || k === "G") return false;
-                          return true;
-                        })) || (
-                          !!det.kategori_masalah &&
-                          det.kategori_masalah !== "G" &&
-                          !det.kategori_masalah.includes("ISTIRAHAT") &&
-                          det.kategori_masalah !== "BS"
-                        )
-                      );
-
-                      if (isSilang) {
-                        pB++;
-                      } else {
-                        pA++;
-                      }
-                    });
-
-                    prodA = pA;
-                    prodB = pB;
-                    prodBS = pBS;
-
-                    inspectA = validItems.filter((i: any) => i.hasil_mending === "A").length;
-                    inspectB = validItems.filter((i: any) => i.hasil_mending === "B").length;
-                    inspectBS = validItems.filter((i: any) => i.hasil_mending === "BS").length;
-                  }
+                  const {
+                    validItems,
+                    totalMeterSum,
+                    prodA,
+                    prodB,
+                    prodBS,
+                    inspectA,
+                    inspectB,
+                    inspectBS,
+                  } = calculatePcsSummaryMetrics(pcs, pcs.items || [], isMeter);
 
                   const gradeInfo = calculateOverallGradeData(pcs.items || [], isMeter, totalMeterSum);
                   const { overallGrade, bucket, totalQty, totalCacat } = gradeInfo;

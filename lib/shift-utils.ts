@@ -373,19 +373,34 @@ export interface ShiftSegment {
   shiftDate: string; // YYYY-MM-DD
 }
 
+const SHIFT_GROUP_ORDER: ("A" | "B" | "C")[] = ["A", "B", "C"];
+
+function getNextCyclicGroup(grp: "A" | "B" | "C"): "A" | "B" | "C" {
+  const idx = SHIFT_GROUP_ORDER.indexOf(grp);
+  return SHIFT_GROUP_ORDER[(idx + 1) % 3];
+}
+
 /**
  * Automatically splits a continuous downtime interval across operational shift boundaries:
  * - Shift 1 (Pagi):  07:10 - 15:10 WIB
  * - Shift 2 (Sore):  15:10 - 23:10 WIB
  * - Shift 3 (Malam): 23:10 - 07:10 WIB
+ *
+ * When `initialShiftGroup` is provided (e.g. "B" when the machine was on B -> C -> A rotation),
+ * subsequent shift segments rotate cyclically from that starting group instead of hardcoding A -> B -> C.
  */
-export function getShiftBoundarySegments(startTimeMs: number, endTimeMs: number): ShiftSegment[] {
+export function getShiftBoundarySegments(
+  startTimeMs: number,
+  endTimeMs: number,
+  initialShiftGroup?: "A" | "B" | "C"
+): ShiftSegment[] {
   if (endTimeMs <= startTimeMs) {
     return [];
   }
 
   const segments: ShiftSegment[] = [];
   let currentStart = startTimeMs;
+  let rollingGroup: "A" | "B" | "C" | null = initialShiftGroup || null;
 
   while (currentStart < endTimeMs) {
     const dt = parseAsWibDate(currentStart);
@@ -407,7 +422,8 @@ export function getShiftBoundarySegments(startTimeMs: number, endTimeMs: number)
     const segmentEnd = Math.min(endTimeMs, nextBoundary);
     const midPoint = currentStart + Math.floor((segmentEnd - currentStart) / 2);
     const shift = getShiftName(midPoint);
-    const shiftGroup = shift === "Shift 1" ? "A" : shift === "Shift 2" ? "B" : "C";
+    const shiftGroup: "A" | "B" | "C" =
+      rollingGroup ?? (shift === "Shift 1" ? "A" : shift === "Shift 2" ? "B" : "C");
     const opDate = getShiftDate(midPoint);
 
     segments.push({
@@ -419,6 +435,9 @@ export function getShiftBoundarySegments(startTimeMs: number, endTimeMs: number)
       shiftDate: opDate,
     });
 
+    if (rollingGroup) {
+      rollingGroup = getNextCyclicGroup(rollingGroup);
+    }
     currentStart = segmentEnd;
   }
 

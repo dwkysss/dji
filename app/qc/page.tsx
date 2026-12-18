@@ -903,6 +903,8 @@ export default function QCPage() {
             newSelections[d.id] = existingSelection;
           } else if (d.final_inspection_id && [1, 2, 3, 4].includes(d.final_inspection_id)) {
             newSelections[d.id] = d.final_inspection_id;
+          } else if (isSisa || d.status_inspeksi === "BS" || d.kategori_masalah === "BS" || pNo.includes("(BS)") || (!isMeteran && !isGagalCacat && d.jml_hasil_produksi === 0)) {
+            newSelections[d.id] = 4;
           } else if (isGagalCacat) {
             // Gagal Cacat adalah false alarm (tidak ada cacat), selalu default Ceklis (1)
             newSelections[d.id] = 1;
@@ -913,8 +915,6 @@ export default function QCPage() {
             } else {
               newSelections[d.id] = 1;
             }
-          } else if (isSisa || d.status_inspeksi === "BS" || d.kategori_masalah === "BS" || pNo.includes("(BS)") || d.jml_hasil_produksi === 0) {
-            newSelections[d.id] = 4;
           } else {
             // Default ketika masuk ke inspeksi adalah semua ceklis (✓), termasuk jika ada cacat
             newSelections[d.id] = 1;

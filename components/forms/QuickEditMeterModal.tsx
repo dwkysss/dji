@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { X, Save, Loader2, AlertCircle, ArrowUpRight, Gauge, Calendar, Clock } from "lucide-react";
+import { X, Save, Loader2, AlertCircle, ArrowUpRight, Gauge, Calendar, Clock, User } from "lucide-react";
 import { updateQuickMeterValue } from "@/actions/continuous-actions";
 import { parseAsWibDate, getShiftDate, getShiftName, getCalendarDateTimeFromShift } from "@/lib/shift-utils";
+import { createClient } from "@/lib/supabase/client";
 
 export interface QuickEditMeterModalProps {
   isOpen: boolean;
@@ -51,6 +52,10 @@ export default function QuickEditMeterModal({
   const [meterVal, setMeterVal] = useState<string>("");
   const [tanggalVal, setTanggalVal] = useState<string>("");
   const [jamVal, setJamVal] = useState<string>("");
+  const [grupVal, setGrupVal] = useState<string>("");
+  const [operatorIdVal, setOperatorIdVal] = useState<string>("");
+  const [operatorNameVal, setOperatorNameVal] = useState<string>("");
+  const [operatorsList, setOperatorsList] = useState<Array<{ id: number; nama_operator: string; shift?: string | null }>>([]);
   const [kategori, setKategori] = useState<string>("A");
   const [detailMasalah, setDetailMasalah] = useState<string>("");
   const [blok, setBlok] = useState<string>("");
@@ -58,9 +63,20 @@ export default function QuickEditMeterModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isStart = Boolean(rowItem?.isStartRow || rowItem?.cacatDisplay === "START");
-  const isFinish = Boolean(rowItem?.cacatDisplay === "FINISH");
-  const rowType: "START" | "FINISH" | "DEFECT" = isStart
+  const isIstirahat = Boolean(
+    rowItem?.hasIstirahat ||
+    (rowItem?.keterangan_cacat && String(rowItem.keterangan_cacat).toUpperCase().includes("ISTIRAHAT")) ||
+    (rowItem?.oprStr && String(rowItem.oprStr).toUpperCase().includes("ISTIRAHAT"))
+  );
+  const isFinish = Boolean(
+    !isIstirahat &&
+    (rowItem?.cacatDisplay === "FINISH" ||
+      (rowItem?.keterangan_cacat && String(rowItem.keterangan_cacat).toUpperCase().includes("FINISH")))
+  );
+  const rowType: "START" | "FINISH" | "ISTIRAHAT" | "DEFECT" = isStart
     ? "START"
+    : isIstirahat
+    ? "ISTIRAHAT"
     : isFinish
     ? "FINISH"
     : "DEFECT";
@@ -71,7 +87,30 @@ export default function QuickEditMeterModal({
     blok: string;
     tanggal: string;
     jam: string;
-  }>({ kategori: "A", detail: "", blok: "", tanggal: "", jam: "" });
+    grup: string;
+    operatorName: string;
+  }>({ kategori: "A", detail: "", blok: "", tanggal: "", jam: "", grup: "", operatorName: "" });
+
+  // Muat daftar operator sekali saat modal dibuka
+  useEffect(() => {
+    if (!isOpen || operatorsList.length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const supabase = createClient();
+        const { data } = await supabase
+          .from("operators")
+          .select("id, nama_operator, shift")
+          .order("nama_operator", { ascending: true });
+        if (!cancelled && data && data.length > 0) {
+          setOperatorsList(data as any);
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, operatorsList.length]);
 
   useEffect(() => {
     if (!rowItem) return;
@@ -124,14 +163,38 @@ export default function QuickEditMeterModal({
     const parsedBlok = matchBlok ? matchBlok[1] : rawBlok.replace(/[^0-9]/g, "");
     setBlok(parsedBlok);
 
+    // Parse grup & operator awal
+    const cleanGrup = String(rowItem.grpStr || "").replace(/[^A-Ca-c]/g, "").toUpperCase();
+    const cleanOpr = String(rowItem.oprStr || "").trim();
+    const validOpr = cleanOpr && cleanOpr !== "-" && cleanOpr.toUpperCase() !== "ISTIRAHAT" ? cleanOpr : "";
+    setGrupVal(cleanGrup);
+    setOperatorNameVal(validOpr);
+    const matchedOp = operatorsList.find(
+      (o) => o.nama_operator.toLowerCase() === validOpr.toLowerCase()
+    );
+    setOperatorIdVal(matchedOp ? String(matchedOp.id) : "");
+
     setInitialData({
       kategori: kat,
       detail: cleanDetail,
       blok: parsedBlok,
       tanggal: initTgl,
       jam: initJam,
+      grup: cleanGrup,
+      operatorName: validOpr,
     });
   }, [rowItem, isOpen]);
+
+  // Sinkronkan operatorIdVal ketika operatorsList selesai dimuat setelah modal terbuka
+  useEffect(() => {
+    if (!isOpen || !operatorNameVal || operatorIdVal || operatorsList.length === 0) return;
+    const matchedOp = operatorsList.find(
+      (o) => o.nama_operator.toLowerCase() === operatorNameVal.toLowerCase()
+    );
+    if (matchedOp) {
+      setOperatorIdVal(String(matchedOp.id));
+    }
+  }, [isOpen, operatorNameVal, operatorIdVal, operatorsList]);
 
   const shiftPreview = React.useMemo(() => {
     if (!tanggalVal || !jamVal) return null;
@@ -182,6 +245,10 @@ export default function QuickEditMeterModal({
       kategori !== initialData.kategori ||
       blok.trim() !== initialData.blok.trim();
 
+    const isOperatorChanged =
+      grupVal !== initialData.grup ||
+      operatorNameVal.trim() !== initialData.operatorName.trim();
+
     try {
       const res = await updateQuickMeterValue({
         headerId: rowItem.header_id,
@@ -191,6 +258,9 @@ export default function QuickEditMeterModal({
         pcsIndex: rowItem.pcs_index,
         newTanggal: tanggalVal,
         newJam: jamVal,
+        newGroupName: isOperatorChanged && grupVal ? grupVal : undefined,
+        newOperatorId: isOperatorChanged && operatorIdVal ? operatorIdVal : undefined,
+        newOperatorName: isOperatorChanged && operatorNameVal.trim() ? operatorNameVal.trim() : undefined,
         // Jangan kirim field cacat jika user hanya mengedit meter agar daftar cacat bertingkat tidak tertimpa/hilang
         newKategori: rowType === "DEFECT" && isDefectChanged ? kategori : undefined,
         newDetailMasalah: rowType === "DEFECT" && isDefectChanged ? detailMasalah : undefined,
@@ -264,12 +334,20 @@ export default function QuickEditMeterModal({
               className={`px-2.5 py-1 rounded-lg text-xs font-extrabold uppercase tracking-wide border ${
                 isStart
                   ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                  : isIstirahat
+                  ? "bg-sky-50 text-sky-700 border-sky-200"
                   : isFinish
                   ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                   : "bg-amber-50 text-amber-700 border-amber-200"
               }`}
             >
-              {isStart ? "Sesi Start Meter" : isFinish ? "Sesi Finish Meter" : "Titik Kendala / Cacat"}
+              {isStart
+                ? "Sesi Start Meter"
+                : isIstirahat
+                ? "Laporan Istirahat (Meter)"
+                : isFinish
+                ? "Sesi Finish Meter"
+                : "Titik Kendala / Cacat"}
             </span>
             {rowItem.pcs_index && (
               <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-bold">
@@ -332,6 +410,60 @@ export default function QuickEditMeterModal({
             )}
           </div>
 
+          {/* Edit Grup & Nama Operator */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="col-span-1 flex flex-col gap-1">
+              <label className="text-[11px] font-bold text-slate-700">Grup</label>
+              <select
+                value={grupVal}
+                onChange={(e) => {
+                  const nextGrp = e.target.value;
+                  setGrupVal(nextGrp);
+                  if (operatorIdVal) {
+                    const cur = operatorsList.find((o) => String(o.id) === operatorIdVal);
+                    if (cur && cur.shift && nextGrp && cur.shift.toUpperCase() !== nextGrp) {
+                      setOperatorIdVal("");
+                      setOperatorNameVal("");
+                    }
+                  }
+                }}
+                className="px-2.5 py-2 text-xs border border-slate-300 rounded-xl bg-white font-bold text-slate-800 outline-hidden focus:border-sky-500 cursor-pointer"
+              >
+                <option value="">-- Grup --</option>
+                <option value="A">Grup A</option>
+                <option value="B">Grup B</option>
+                <option value="C">Grup C</option>
+              </select>
+            </div>
+            <div className="col-span-2 flex flex-col gap-1">
+              <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                <User className="w-3 h-3 text-sky-600" />
+                <span>Nama Operator</span>
+              </label>
+              <select
+                value={operatorIdVal}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOperatorIdVal(val);
+                  const found = operatorsList.find((o) => String(o.id) === val);
+                  setOperatorNameVal(found ? found.nama_operator : "");
+                }}
+                className="px-2.5 py-2 text-xs border border-slate-300 rounded-xl bg-white font-bold text-slate-800 outline-hidden focus:border-sky-500 cursor-pointer"
+              >
+                <option value="">
+                  {operatorNameVal ? `${operatorNameVal} (Saat ini)` : "-- Pilih Operator --"}
+                </option>
+                {operatorsList
+                  .filter((op) => !grupVal || !op.shift || op.shift.toUpperCase() === grupVal)
+                  .map((op) => (
+                    <option key={op.id} value={String(op.id)}>
+                      {op.nama_operator}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
           {/* Input Meter */}
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-black text-slate-700 flex items-center justify-between">
@@ -355,6 +487,8 @@ export default function QuickEditMeterModal({
             <p className="text-[11px] text-slate-500">
               {isStart
                 ? "Nilai awal saat operator memulai sesi operasional."
+                : isIstirahat
+                ? "Nilai counter meter saat laporan istirahat dicatat (otomatis sinkron ke seluruh PCS)."
                 : isFinish
                 ? "Nilai akhir kain saat selesai shift atau potong roll."
                 : "Posisi meter saat temuan kendala/cacat dicatat."}

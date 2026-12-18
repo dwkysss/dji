@@ -571,7 +571,7 @@ const formatKeteranganMending = (rawKet?: string | null): string => {
         pcsKe,
         grade,
         tglMending,
-        tglPengiriman: "", // manual fill
+        tglPengiriman: batch.tanggal_pengiriman || "",
         customer,
         ket
       };

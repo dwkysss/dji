@@ -1094,6 +1094,7 @@ export async function searchEmployeeHistory(filters: {
   success: boolean;
   data?: any[];
   total?: number;
+  activeBlocks?: any[];
   error?: string;
 }> {
   try {
@@ -1284,8 +1285,13 @@ export async function searchEmployeeHistory(filters: {
           panels: [], // to store individual panel info if needed
           is_meter: false,
           has_machine_stop: false,
+          has_mechanic_downtime: false,
+          is_active_block: false,
+          active_block_start_time: null,
           machine_stop_reason: null,
           machine_stop_category: null,
+          mechanic_stop_summary: null,
+          has_unfilled_shift_report: false,
         });
       }
 
@@ -1301,6 +1307,77 @@ export async function searchEmployeeHistory(filters: {
         }
         if (stopDetail?.kategori_masalah && !batch.machine_stop_category) {
           batch.machine_stop_category = stopDetail.kategori_masalah;
+        }
+      }
+
+      if (row.panel_no === "Downtime Mekanik (Direct)") {
+        batch.has_mechanic_downtime = true;
+        let parsedEvents: any[] = [];
+        try {
+          parsedEvents = typeof row.downtime_events === "string"
+            ? JSON.parse(row.downtime_events)
+            : Array.isArray(row.downtime_events)
+              ? row.downtime_events
+              : [];
+        } catch {
+          parsedEvents = [];
+        }
+
+        for (const ev of parsedEvents) {
+          if (ev?.isDraft && !ev?.isResolved) {
+            batch.is_active_block = true;
+            const st = typeof ev.startTime === "number" && ev.startTime > 0
+              ? ev.startTime
+              : row.tanggal_jam
+                ? parseAsWibDate(row.tanggal_jam).getTime()
+                : null;
+            if (st && (!batch.active_block_start_time || st < batch.active_block_start_time)) {
+              batch.active_block_start_time = st;
+            }
+          }
+
+          if (ev?.isUnfilledShift) {
+            batch.has_unfilled_shift_report = true;
+          }
+
+          const firstProb = Array.isArray(ev?.problems) ? ev.problems[0] : null;
+          const kat = firstProb?.kategori ? String(firstProb.kategori).trim() : "";
+          const rawDet = Array.isArray(firstProb?.details) && firstProb.details.length > 0
+            ? String(firstProb.details[0]).trim()
+            : (ev?.notes ? String(ev.notes).trim() : "");
+
+          if (rawDet.toLowerCase().includes("belum lapor")) {
+            batch.has_unfilled_shift_report = true;
+          }
+
+          const isGenericAutoText =
+            !rawDet ||
+            rawDet.toLowerCase().includes("belum lapor") ||
+            rawDet.toLowerCase().includes("auto-block") ||
+            rawDet.toLowerCase().includes("heartbeat update");
+
+          if (rawDet) {
+            const cleanDet = rawDet.toLowerCase().includes("heartbeat update")
+              ? "Dalam Perbaikan"
+              : rawDet;
+            const summary = kat ? `[${kat}] ${cleanDet}` : cleanDet;
+            const currentIsGeneric =
+              !batch.mechanic_stop_summary ||
+              String(batch.mechanic_stop_summary).toLowerCase().includes("belum lapor") ||
+              String(batch.mechanic_stop_summary).toLowerCase().includes("auto-block") ||
+              String(batch.mechanic_stop_summary).toLowerCase().includes("heartbeat update") ||
+              String(batch.mechanic_stop_summary).toLowerCase().includes("dalam perbaikan");
+
+            if (!batch.mechanic_stop_summary || (!isGenericAutoText && currentIsGeneric)) {
+              batch.mechanic_stop_summary = summary;
+            }
+            if (!batch.machine_stop_reason || (!isGenericAutoText && String(batch.machine_stop_reason).toLowerCase().includes("belum lapor"))) {
+              batch.machine_stop_reason = cleanDet;
+            }
+            if (kat && !batch.machine_stop_category) {
+              batch.machine_stop_category = kat;
+            }
+          }
         }
       }
       
@@ -1528,6 +1605,193 @@ export async function searchEmployeeHistory(filters: {
       }
     }
 
+    // Cek mesin yang SEDANG dalam status Block / Auto-Block aktif agar selalu tampil sebagai info di halaman Riwayat
+    const activeBlocksSummary: Array<{
+      nomor_mc: string;
+      design_id: string | null;
+      potongan_ke: number | null;
+      start_time: number;
+      start_date: string;
+      operator_name: string;
+      kategori: string | null;
+      detail: string;
+      is_auto_blocked: boolean;
+      elapsed_seconds: number;
+    }> = [];
+
+    if (!filters.includeDetails && !filters.potongan_ke) {
+      try {
+        let blockQuery: any = (supabase.from("production_headers") as any)
+          .select("id, tgl, tanggal_jam, nomor_mc, design_id, potongan_ke, total_downtime_detik, downtime_events, operators(nama_operator), pic, created_by_name")
+          .eq("panel_no", "Downtime Mekanik (Direct)")
+          .order("tanggal_jam", { ascending: false })
+          .limit(60);
+
+        if (filters.nomor_mc && filters.nomor_mc.trim() !== "") {
+          const cleanMc = filters.nomor_mc.trim();
+          if (/^R\d+$/i.test(cleanMc)) {
+            const num = cleanMc.replace(/[^0-9]/g, "");
+            const padded = num.padStart(2, "0");
+            blockQuery = blockQuery.or(`nomor_mc.ilike.${cleanMc},nomor_mc.eq.${num},nomor_mc.eq.R${num},nomor_mc.eq.R${padded}`);
+          } else {
+            blockQuery = blockQuery.ilike("nomor_mc", cleanMc);
+          }
+        }
+
+        const { data: recentMechanicRows } = await blockQuery;
+        const nowMs = Date.now();
+        const todayShiftDate = getShiftDate(new Date(nowMs));
+        const seenActiveMc = new Set<string>();
+
+        for (const mRow of recentMechanicRows || []) {
+          const mcNorm = String(mRow.nomor_mc || "").trim().toUpperCase();
+          if (!mcNorm || seenActiveMc.has(mcNorm)) continue;
+
+          let evs: any[] = [];
+          try {
+            evs = typeof mRow.downtime_events === "string"
+              ? JSON.parse(mRow.downtime_events)
+              : Array.isArray(mRow.downtime_events)
+                ? mRow.downtime_events
+                : [];
+          } catch {
+            evs = [];
+          }
+
+          const draftEv = evs.find((e: any) => e?.isDraft && !e?.isResolved);
+          if (!draftEv) continue;
+
+          seenActiveMc.add(mcNorm);
+
+          const startTimeMs =
+            typeof draftEv.startTime === "number" && draftEv.startTime > 0
+              ? draftEv.startTime
+              : mRow.tanggal_jam
+                ? parseAsWibDate(mRow.tanggal_jam).getTime()
+                : nowMs;
+          const blockStartDate = getShiftDate(new Date(startTimeMs));
+          const elapsedSec = Math.max(
+            mRow.total_downtime_detik || 0,
+            Math.floor((nowMs - startTimeMs) / 1000)
+          );
+
+          // Cari keterangan terbaru dari shiftReports (jika ada) atau problems[0]
+          let bestKat: string | null = null;
+          let bestDet = "";
+          if (draftEv.shiftReports && typeof draftEv.shiftReports === "object") {
+            const reps = Object.values(draftEv.shiftReports) as any[];
+            reps.sort((a: any, b: any) => (b?.updatedAt || 0) - (a?.updatedAt || 0));
+            const latestRep = reps.find((r: any) => r?.detail && String(r.detail).trim() !== "");
+            if (latestRep) {
+              bestKat = latestRep.kategori || null;
+              bestDet = String(latestRep.detail).trim();
+            }
+          }
+          if (!bestDet) {
+            const fp = Array.isArray(draftEv.problems) ? draftEv.problems[0] : null;
+            bestKat = fp?.kategori ? String(fp.kategori).trim() : null;
+            bestDet = Array.isArray(fp?.details) && fp.details.length > 0
+              ? String(fp.details[0]).trim()
+              : (draftEv.isAutoBlocked ? "Auto-Block: Mesin berhenti > 1 jam" : "Dalam Perbaikan / Block Mesin");
+          }
+
+          const opName =
+            mRow.operators?.nama_operator ||
+            draftEv.initialReporter ||
+            (mRow.pic && String(mRow.pic).trim() !== "-" ? mRow.pic : null) ||
+            mRow.created_by_name ||
+            "Operator";
+
+          activeBlocksSummary.push({
+            nomor_mc: mRow.nomor_mc,
+            design_id: mRow.design_id || null,
+            potongan_ke: mRow.potongan_ke ?? null,
+            start_time: startTimeMs,
+            start_date: blockStartDate,
+            operator_name: opName,
+            kategori: bestKat,
+            detail: bestDet,
+            is_auto_blocked: Boolean(draftEv.isAutoBlocked),
+            elapsed_seconds: elapsedSec,
+          });
+
+          // Jika rentang filter tanggal bersinggungan dengan masa mesin sedang mati [blockStartDate, todayShiftDate],
+          // pastikan mesin tersebut muncul di tabel /history walaupun belum ada input panel/meter di tanggal tsb.
+          const overlapsRange =
+            !startDate || !endDate
+              ? true
+              : (blockStartDate <= endDate && todayShiftDate >= startDate);
+
+          if (overlapsRange) {
+            const potNorm = mRow.potongan_ke !== undefined && mRow.potongan_ke !== null && String(mRow.potongan_ke).trim() !== ""
+              ? String(mRow.potongan_ke).trim()
+              : String(mRow.id);
+            const targetKey = `${mcNorm}_${potNorm}`;
+            const summaryLabel = bestKat ? `[${bestKat}] ${bestDet}` : bestDet;
+
+            if (batchesMap.has(targetKey)) {
+              const existingBatch = batchesMap.get(targetKey);
+              existingBatch.is_active_block = true;
+              existingBatch.active_block_start_time = startTimeMs;
+              if (!existingBatch.mechanic_stop_summary) {
+                existingBatch.mechanic_stop_summary = summaryLabel;
+              }
+              if (!existingBatch.machine_stop_reason) {
+                existingBatch.machine_stop_reason = bestDet;
+              }
+              if (!existingBatch.machine_stop_category && bestKat) {
+                existingBatch.machine_stop_category = bestKat;
+              }
+              if (existingBatch.total_downtime_detik < elapsedSec) {
+                existingBatch.total_downtime_detik = elapsedSec;
+              }
+            } else {
+              // Pastikan tidak duplikat jika mesin sudah ada di batchesMap di tanggal tsb
+              const existingSameMc = Array.from(batchesMap.values()).find(
+                (b) => String(b.nomor_mc || "").trim().toUpperCase() === mcNorm
+              );
+              if (existingSameMc) {
+                existingSameMc.is_active_block = true;
+                existingSameMc.active_block_start_time = startTimeMs;
+                if (!existingSameMc.mechanic_stop_summary) {
+                  existingSameMc.mechanic_stop_summary = summaryLabel;
+                }
+              } else {
+                const displayDate = endDate && endDate <= todayShiftDate ? endDate : todayShiftDate;
+                batchesMap.set(targetKey, {
+                  batch_id: targetKey,
+                  nomor_mc: mRow.nomor_mc,
+                  design_id: mRow.design_id,
+                  potongan_ke: mRow.potongan_ke,
+                  tgl: displayDate,
+                  tanggal_potong: null,
+                  no_order_barang: null,
+                  no_customer: null,
+                  total_panels: 0,
+                  total_meter: 0,
+                  total_downtime_detik: elapsedSec,
+                  waktu_input_terakhir: mRow.tanggal_jam || new Date(startTimeMs).toISOString(),
+                  operators: new Set([opName]),
+                  panels: [mRow],
+                  is_meter: false,
+                  has_machine_stop: true,
+                  has_mechanic_downtime: true,
+                  is_active_block: true,
+                  active_block_start_time: startTimeMs,
+                  machine_stop_reason: bestDet,
+                  machine_stop_category: bestKat,
+                  mechanic_stop_summary: summaryLabel,
+                  has_unfilled_shift_report: false,
+                });
+              }
+            }
+          }
+        }
+      } catch (e) {
+        console.warn("Error fetching active machine blocks for history:", e);
+      }
+    }
+
     let batches = Array.from(batchesMap.values()).map(b => {
       let finalTotalMeter = b.total_meter;
       if (b.is_meter && b.panels && b.panels.length > 0) {
@@ -1544,8 +1808,14 @@ export async function searchEmployeeHistory(filters: {
         }
       }
 
+      const isPureMechanicStop =
+        b.total_panels === 0 &&
+        finalTotalMeter === 0 &&
+        (b.has_mechanic_downtime || b.is_active_block);
+
       return {
         ...b,
+        has_machine_stop: b.has_machine_stop || isPureMechanicStop,
         total_meter: finalTotalMeter,
         operators_list: Array.from(b.operators).join(", ")
       };
@@ -1662,6 +1932,7 @@ export async function searchEmployeeHistory(filters: {
       success: true,
       data: pagedBatches,
       total: totalBatches,
+      activeBlocks: activeBlocksSummary,
     };
   } catch (err: any) {
     console.error("Server action error in searchEmployeeHistory:", err);

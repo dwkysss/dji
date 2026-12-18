@@ -1023,20 +1023,20 @@ export async function getMendingDetailsByGroup(nomor_mc: string, design_id: stri
 export async function getMendingReportOptions() {
   try {
     const supabase = await createClient();
-    const [finalRes, headersRes] = await Promise.all([
-      supabase.from("final_inspection_batches").select("nomor_mc, potongan_ke, design_id"),
-      supabase.from("production_headers").select("nomor_mc")
-    ]);
-      
-    const finalData = finalRes.data || [];
-    const headerData = headersRes.data || [];
-    
+    const { data: finalData, error } = await supabase
+      .from("final_inspection_batches")
+      .select("nomor_mc, potongan_ke, design_id")
+      .limit(5000);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
     const { REGISTERED_MACHINES } = await import("@/lib/constants");
 
     const allMesins = [
       ...REGISTERED_MACHINES,
-      ...finalData.map((d: any) => d.nomor_mc),
-      ...headerData.map((d: any) => d.nomor_mc)
+      ...(finalData || []).map((d: any) => d.nomor_mc),
     ].filter(Boolean);
 
     const orderMap: Record<string, number> = {};
@@ -1048,11 +1048,11 @@ export async function getMendingReportOptions() {
       const idxA = orderMap[a] !== undefined ? orderMap[a] : 999;
       const idxB = orderMap[b] !== undefined ? orderMap[b] : 999;
       if (idxA !== idxB) return idxA - idxB;
-      return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+      return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
     });
-    const potongans = Array.from(new Set(finalData.map((d: any) => d.potongan_ke).filter(Boolean)));
-    const designs = Array.from(new Set(finalData.map((d: any) => d.design_id).filter(Boolean)));
-    
+    const potongans = Array.from(new Set((finalData || []).map((d: any) => d.potongan_ke).filter(Boolean)));
+    const designs = Array.from(new Set((finalData || []).map((d: any) => d.design_id).filter(Boolean)));
+
     return { success: true, data: { mesins, potongans, designs } };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -1152,7 +1152,8 @@ export async function getMendingReportDetailByPotongan(nomor_mc: string, design_
         items:final_inspection_items!inner (
           id, hasil_final,
           detail:production_details!inner (
-            id, pcs_index, final_inspection_id, header_id, roll_no, meter_kain, keterangan_qc, jml_hasil_produksi, kategori_masalah, detail_masalah, keterangan_cacat, indikator_stop, status_mending, status_final_mending, is_deleted,
+            id, pcs_index, final_inspection_id, header_id, roll_no, meter_kain, keterangan_qc, jml_hasil_produksi, kategori_masalah, detail_masalah, keterangan_cacat, indikator_stop, status_inspeksi, status_mending, status_final_mending, is_deleted,
+            production_defects(*),
             header:production_headers!inner (
               id, tanggal_jam, design_id, potongan_ke, panel_no, nomor_mc, pic:created_by_name, tgl, tanggal_potong, pick, no_order_barang, course, rpm, no_customer, jenis_benang_dasar, liner, heavy, shadow, pinggiran, status_matching, operator_backup, meter_awal, meter_akhir,
               operators(nama_operator), groups(nama_grup)
@@ -1282,99 +1283,227 @@ export async function getMendingReportDetailByPotongan(nomor_mc: string, design_
 export async function getMendingReportData(nomor_mc?: string, potongan_ke?: string) {
   try {
     const supabase = await createClient();
-    let query = supabase
-      .from("final_inspection_batches")
-      .select(`
-        *,
-        items:final_inspection_items!inner (
-          id, hasil_final,
-          detail:production_details!inner (
-            id, pcs_index, final_inspection_id, header_id, roll_no, meter_kain, keterangan_qc, jml_hasil_produksi, kategori_masalah, detail_masalah, keterangan_cacat, indikator_stop,
-            header:production_headers!inner (
-              id, tanggal_jam, design_id, potongan_ke, panel_no, nomor_mc, pic:created_by_name, tgl, tanggal_potong, pick, no_order_barang, course, rpm, no_customer, jenis_benang_dasar, liner, heavy, shadow, pinggiran, status_matching, operator_backup, meter_awal, meter_akhir,
-              operators(nama_operator), groups(nama_grup)
-            ),
-            qc_items:qc_inspection_items (
-              batch:qc_inspection_batches (berat_kain, start_inspect, finish_inspect, petugas_inspeksi, petugas_inspeksi_2, petugas_inspeksi_3, tanggal_inspeksi)
-            )
-          )
-        )
-      `);
-      
-    if (nomor_mc && nomor_mc.trim() !== "") {
-      query = query.eq("nomor_mc", nomor_mc.trim());
-    }
-    if (potongan_ke && potongan_ke.trim() !== "") {
-      const pNum = parseInt(potongan_ke.trim().replace(/\D/g, ""), 10);
-      if (!isNaN(pNum)) {
-        query = query.eq("potongan_ke", pNum);
-      }
-    }
-    
-    const { data, error } = await query;
-    if (error) return { success: false, error: error.message };
+    const normMc = nomor_mc?.trim() || "";
+    const parsedPot =
+      potongan_ke && potongan_ke.trim() !== ""
+        ? parseInt(potongan_ke.trim().replace(/\D/g, ""), 10)
+        : NaN;
 
-    // Also fetch qc_inspection_batches as a reliable fallback matching by mc, potongan, pcs
+    // 1. Ambil daftar final_inspection_batches secara flat (cepat & paginated)
+    const batches: any[] = [];
+    const BATCH_PAGE_SIZE = 1000;
+    for (let page = 0; page < 10; page++) {
+      let bQuery = supabase
+        .from("final_inspection_batches")
+        .select("*")
+        .order("id", { ascending: false })
+        .range(page * BATCH_PAGE_SIZE, (page + 1) * BATCH_PAGE_SIZE - 1);
+
+      if (normMc) bQuery = bQuery.eq("nomor_mc", normMc);
+      if (!isNaN(parsedPot)) bQuery = bQuery.eq("potongan_ke", parsedPot);
+
+      const { data: batchPage, error: batchErr } = await bQuery;
+      if (batchErr) return { success: false, error: batchErr.message };
+      if (!batchPage || batchPage.length === 0) break;
+      batches.push(...batchPage);
+      if (batchPage.length < BATCH_PAGE_SIZE) break;
+    }
+
+    if (batches.length === 0) {
+      return { success: true, data: [] };
+    }
+
+    // 2. Ambil data pendukung secara paralel & flat (tanpa nested join lateral yang berat)
     let qcBatchQuery = supabase
       .from("qc_inspection_batches")
       .select("id, nomor_mc, potongan_ke, pcs_index, berat_kain, start_inspect, finish_inspect, petugas_inspeksi, petugas_inspeksi_2, petugas_inspeksi_3, tanggal_inspeksi");
-    if (nomor_mc) qcBatchQuery = qcBatchQuery.eq("nomor_mc", nomor_mc);
-    if (potongan_ke) qcBatchQuery = qcBatchQuery.eq("potongan_ke", parseInt(potongan_ke));
-    const { data: allQcBatches } = await qcBatchQuery;
+    if (normMc) qcBatchQuery = qcBatchQuery.eq("nomor_mc", normMc);
+    if (!isNaN(parsedPot)) qcBatchQuery = qcBatchQuery.eq("potongan_ke", parsedPot);
+
+    let packingShipQuery = supabase
+      .from("packing_batches")
+      .select("final_inspection_batch_id, nomor_mc, potongan_ke, pcs_index, tanggal_packing, status, keterangan_packing");
+    if (normMc) packingShipQuery = packingShipQuery.eq("nomor_mc", normMc);
+    if (!isNaN(parsedPot)) packingShipQuery = packingShipQuery.eq("potongan_ke", parsedPot);
+
     const { getAllObTypeConfigs } = await import("@/actions/machine-config-actions");
-    const obTypeRes = await getAllObTypeConfigs();
+    const { parsePackingShippingMeta } = await import("@/lib/packing-shipping-utils");
+
+    const [qcBatchRes, packingRes, groupsRes, obTypeRes] = await Promise.all([
+      qcBatchQuery,
+      packingShipQuery,
+      supabase.from("groups").select("id, nama_grup"),
+      getAllObTypeConfigs(),
+    ]);
+
+    const allQcBatches = qcBatchRes.data || [];
+    const packingRows = packingRes.data || [];
     const obTypeMap = obTypeRes.data || {};
-    
-    const formattedData = (data || []).map((batch: any) => {
-      const firstItem = batch.items && batch.items.length > 0 ? batch.items[0] : null;
-      const header = firstItem?.detail?.header || {};
-      
-      const formattedItems = (batch.items || []).map((item: any) => ({
-        id: item.id,
-        hasil_mending: item.hasil_final,
-        hasil_final: item.hasil_final,
-        detail: item.detail || {},
-        header: item.detail?.header || {},
-        qc_batch: item.detail?.qc_items?.[0]?.batch || {}
-      }));
 
-      // Find first item with a populated qc_batch
-      let resolvedQcBatch: any = {};
-      for (const fi of formattedItems) {
-        const qb = fi.qc_batch;
-        if (qb && (qb.berat_kain !== undefined || qb.petugas_inspeksi || qb.tanggal_inspeksi || qb.start_inspect)) {
-          resolvedQcBatch = qb;
-          break;
-        }
-      }
-
-      if ((!resolvedQcBatch.petugas_inspeksi && !resolvedQcBatch.start_inspect && !resolvedQcBatch.berat_kain) && allQcBatches) {
-        const match = allQcBatches.find((qb: any) => 
-          String(qb.nomor_mc) === String(batch.nomor_mc) &&
-          Number(qb.potongan_ke) === Number(batch.potongan_ke) &&
-          Number(qb.pcs_index || 1) === Number(batch.pcs_index || 1)
-        );
-        if (match) {
-          resolvedQcBatch = match;
-        }
-      }
-
-      const obSpecKey = `${String(batch.nomor_mc || header.nomor_mc || "").toUpperCase().trim()}:${batch.potongan_ke}`;
-      return {
-        ...batch,
-        jenis_ob: obTypeMap[obSpecKey] || null,
-        tanggal_mending: batch.tanggal_final,
-        petugas_mending: batch.petugas_final,
-        mending_grade_a: batch.final_grade_a,
-        mending_grade_b: batch.final_grade_b,
-        mending_grade_bs: batch.final_grade_bs,
-        keterangan_mending: batch.keterangan_final,
-        header,
-        detail: { pcs_index: batch.pcs_index },
-        items: formattedItems,
-        qc_batch: resolvedQcBatch
-      };
+    const groupNameById = new Map<string, string>();
+    (groupsRes.data || []).forEach((g: any) => {
+      groupNameById.set(String(g.id), g.nama_grup);
     });
+
+    const qcBatchByKey = new Map<string, any>();
+    allQcBatches.forEach((qb: any) => {
+      const key = `${String(qb.nomor_mc || "").trim().toUpperCase()}__${qb.potongan_ke}__${qb.pcs_index || 1}`;
+      const existing = qcBatchByKey.get(key);
+      if (!existing || (!existing.berat_kain && qb.berat_kain)) {
+        qcBatchByKey.set(key, qb);
+      }
+    });
+
+    const packingByFinalId = new Map<number, any>();
+    const packingByKey = new Map<string, any>();
+    packingRows.forEach((pb: any) => {
+      const { shipping } = parsePackingShippingMeta(pb);
+      const info = {
+        tanggal_packing: pb.tanggal_packing || null,
+        is_shipped: shipping.isShipped,
+        tanggal_pengiriman: shipping.tanggalPengiriman,
+        no_surat_jalan: shipping.noSuratJalan,
+      };
+      if (pb.final_inspection_batch_id) {
+        packingByFinalId.set(Number(pb.final_inspection_batch_id), info);
+      }
+      const key = `${String(pb.nomor_mc || "").trim().toUpperCase()}__${pb.potongan_ke}__${pb.pcs_index || 1}`;
+      packingByKey.set(key, info);
+    });
+
+    // 3. Ambil final_inspection_items + detail + header secara bertahap (chunk kecil) agar tidak kena statement timeout
+    const batchIds = batches.map((b: any) => b.id);
+    const BATCH_CHUNK_SIZE = 10;
+    const CONCURRENCY = 6;
+    const idChunks: number[][] = [];
+    for (let i = 0; i < batchIds.length; i += BATCH_CHUNK_SIZE) {
+      idChunks.push(batchIds.slice(i, i + BATCH_CHUNK_SIZE));
+    }
+
+    const itemsByBatchId = new Map<number, any[]>();
+    const meterDetailIds: number[] = [];
+
+    for (let i = 0; i < idChunks.length; i += CONCURRENCY) {
+      const groupChunks = idChunks.slice(i, i + CONCURRENCY);
+      const chunkResults = await Promise.all(
+        groupChunks.map(async (chunkIds) => {
+          const collected: any[] = [];
+          const ITEM_PAGE = 1000;
+          for (let page = 0; page < 5; page++) {
+            const { data: rows, error: itemErr } = await supabase
+              .from("final_inspection_items")
+              .select(`
+                id, batch_id, hasil_final,
+                detail:production_details!inner (
+                  id, pcs_index, final_inspection_id, header_id, roll_no, meter_kain, keterangan_qc, jml_hasil_produksi, kategori_masalah, detail_masalah, keterangan_cacat, indikator_stop, status_inspeksi, status_mending, status_final_mending, is_deleted,
+                  header:production_headers!inner (
+                    id, tanggal_jam, design_id, potongan_ke, panel_no, nomor_mc, pic:created_by_name, tgl, tanggal_potong, pick, no_order_barang, course, rpm, no_customer, jenis_benang_dasar, liner, heavy, shadow, pinggiran, status_matching, operator_backup, group_id, meter_awal, meter_akhir
+                  )
+                )
+              `)
+              .in("batch_id", chunkIds)
+              .range(page * ITEM_PAGE, (page + 1) * ITEM_PAGE - 1);
+
+            if (itemErr) throw new Error(itemErr.message);
+            if (!rows || rows.length === 0) break;
+            collected.push(...rows);
+            if (rows.length < ITEM_PAGE) break;
+          }
+          return collected;
+        })
+      );
+
+      for (const rows of chunkResults) {
+        for (const item of rows) {
+          const hdr = item.detail?.header;
+          if (hdr && hdr.group_id !== undefined && hdr.group_id !== null) {
+            const grpName = groupNameById.get(String(hdr.group_id));
+            hdr.groups = grpName ? { nama_grup: grpName } : null;
+          }
+          if (String(hdr?.panel_no || "").trim().toUpperCase() === "METERAN" && item.detail?.id) {
+            meterDetailIds.push(Number(item.detail.id));
+          }
+          const bId = Number(item.batch_id);
+          const arr = itemsByBatchId.get(bId);
+          if (arr) arr.push(item);
+          else itemsByBatchId.set(bId, [item]);
+        }
+      }
+    }
+
+    // Ambil production_defects hanya untuk item kain meteran (flat query per 200 id)
+    const defectsByDetailId = new Map<number, any[]>();
+    if (meterDetailIds.length > 0) {
+      const DEFECT_CHUNK = 200;
+      for (let i = 0; i < meterDetailIds.length; i += DEFECT_CHUNK) {
+        const dIds = meterDetailIds.slice(i, i + DEFECT_CHUNK);
+        const { data: defRows } = await supabase
+          .from("production_defects")
+          .select("id, production_detail_id, kategori, detail, meter")
+          .in("production_detail_id", dIds);
+        (defRows || []).forEach((df: any) => {
+          const dId = Number(df.production_detail_id);
+          const list = defectsByDetailId.get(dId);
+          if (list) list.push(df);
+          else defectsByDetailId.set(dId, [df]);
+        });
+      }
+    }
+
+    // 4. Rakit hasil dengan struktur kompatibel 100%
+    const formattedData = batches
+      .filter((batch: any) => {
+        const items = itemsByBatchId.get(Number(batch.id));
+        return items && items.length > 0;
+      })
+      .map((batch: any) => {
+        const rawItems = itemsByBatchId.get(Number(batch.id)) || [];
+        const firstItem = rawItems[0] || null;
+        const header = firstItem?.detail?.header || {};
+
+        const batchQcKey = `${String(batch.nomor_mc || "").trim().toUpperCase()}__${batch.potongan_ke}__${batch.pcs_index || 1}`;
+        const resolvedQcBatch = qcBatchByKey.get(batchQcKey) || {};
+
+        const formattedItems = rawItems.map((item: any) => {
+          const det = item.detail || {};
+          if (det.id && defectsByDetailId.has(Number(det.id))) {
+            det.production_defects = defectsByDetailId.get(Number(det.id));
+          }
+          return {
+            id: item.id,
+            hasil_mending: item.hasil_final,
+            hasil_final: item.hasil_final,
+            detail: det,
+            header: det.header || {},
+            qc_batch: resolvedQcBatch,
+          };
+        });
+
+        const obSpecKey = `${String(batch.nomor_mc || header.nomor_mc || "").toUpperCase().trim()}:${batch.potongan_ke}`;
+        const packInfo =
+          (batch.id ? packingByFinalId.get(Number(batch.id)) : null) ||
+          packingByKey.get(batchQcKey) ||
+          null;
+
+        return {
+          ...batch,
+          jenis_ob: obTypeMap[obSpecKey] || null,
+          tanggal_mending: batch.tanggal_final,
+          petugas_mending: batch.petugas_final,
+          mending_grade_a: batch.final_grade_a,
+          mending_grade_b: batch.final_grade_b,
+          mending_grade_bs: batch.final_grade_bs,
+          keterangan_mending: batch.keterangan_final,
+          tanggal_packing: packInfo?.tanggal_packing || null,
+          is_shipped: Boolean(packInfo?.is_shipped),
+          tanggal_pengiriman: packInfo?.tanggal_pengiriman || "",
+          no_surat_jalan: packInfo?.no_surat_jalan || null,
+          header,
+          detail: { pcs_index: batch.pcs_index },
+          items: formattedItems,
+          qc_batch: resolvedQcBatch,
+        };
+      });
 
     return { success: true, data: formattedData };
   } catch (err: any) {
