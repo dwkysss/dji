@@ -102,17 +102,25 @@ export async function checkOperatorHandoverStatus(input: {
 
     const supabase = await createAdminClient();
 
-    // Ambil header terakhir pada potongan ini
-    const { data: recentHeaders, error } = await supabase
+    // Ambil header produksi terakhir pada potongan ini (abaikan baris Downtime Mekanik / Mesin Mati)
+    const { data: rawRecentHeaders, error } = await supabase
       .from("production_headers")
-      .select("id, pic, meter_awal, meter_akhir, total_produksi_meter, tanggal_jam, operator_backup")
+      .select("id, pic, panel_no, meter_awal, meter_akhir, total_produksi_meter, tanggal_jam, operator_backup")
       .ilike("nomor_mc", nomorMcClean)
       .eq("potongan_ke", potonganKeNum)
       .order("tanggal_jam", { ascending: false })
-      .limit(10);
+      .limit(20);
 
-    if (error || !recentHeaders || recentHeaders.length === 0) {
-      // Potongan masih baru / kosong
+    const recentHeaders = (rawRecentHeaders || []).filter((h) => {
+      const pNo = String(h.panel_no || "").trim().toLowerCase();
+      const rowId = String(h.id || "").toLowerCase();
+      if (pNo === "downtime mekanik (direct)" || pNo === "berhenti") return false;
+      if (rowId.startsWith("mekanik-") || rowId.startsWith("blk-")) return false;
+      return true;
+    });
+
+    if (error || recentHeaders.length === 0) {
+      // Potongan masih baru / belum ada produksi meteran
       return { success: true, needsMeterAwalInput: false, lastOperatorName: null, lastRecordedMeter: 0 };
     }
 

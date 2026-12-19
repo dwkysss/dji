@@ -1116,7 +1116,7 @@ export default function DowntimeTracker({
             );
           }
         }
-      } catch {}
+      } catch { }
       hasHydratedSimRef.current = true;
     }
   }, []);
@@ -1138,7 +1138,7 @@ export default function DowntimeTracker({
       } else {
         localStorage.removeItem("dji_local_sim_active_block");
       }
-    } catch {}
+    } catch { }
   }, [isLocalDev, activeBlock, simExtraHours]);
 
   const handleAdvanceSimulationHours = (addHours: number) => {
@@ -1214,6 +1214,13 @@ export default function DowntimeTracker({
     if (s === "3" || s.includes("C")) return "C";
     if (s === "1" || s.includes("A")) return "A";
     return fallback;
+  };
+
+  // Shift awal blok selalu diprioritaskan dari log pembuka (bukan header shift yang bisa berganti di tengah jalan)
+  const getInitialBlockShiftGroup = (block: any, fallback: "A" | "B" | "C" = "A"): "A" | "B" | "C" => {
+    const logs: any[] = Array.isArray(block?.handoffLogs) ? block.handoffLogs : [];
+    const firstInitialLog = logs.find((l) => l?.shift && l?.logType !== "HANDOFF");
+    return normalizeBlockShiftGroup(firstInitialLog?.shift || block?.shift || watch("groupId"), fallback);
   };
 
   const formatEpochToWibHm = (ms: number): string => {
@@ -1338,8 +1345,8 @@ export default function DowntimeTracker({
       // langsung menghitung dari selesainya laporan kegiatan sebelumnya hingga sekarang!
       const candidateMs =
         prevAct?.reportedAtMs &&
-        prevAct.reportedAtMs > prevStartMs + 60_000 &&
-        prevAct.reportedAtMs < seg.endTime - 60_000
+          prevAct.reportedAtMs > prevStartMs + 60_000 &&
+          prevAct.reportedAtMs < seg.endTime - 60_000
           ? prevAct.reportedAtMs
           : nowMs;
       const suggestedMs = Math.min(
@@ -1406,13 +1413,13 @@ export default function DowntimeTracker({
       shiftReportActivities.length > 0
         ? shiftReportActivities
         : [
-            {
-              id: `act-0-${Date.now()}`,
-              kategori: shiftReportKat || "D",
-              detail: shiftReportDetail,
-              startHm: formatEpochToWibHm(shiftReportTarget.startTime),
-            },
-          ];
+          {
+            id: `act-0-${Date.now()}`,
+            kategori: shiftReportKat || "D",
+            detail: shiftReportDetail,
+            startHm: formatEpochToWibHm(shiftReportTarget.startTime),
+          },
+        ];
 
     const emptyIdx = activeList.findIndex((a) => !String(a.detail || "").trim());
     if (emptyIdx >= 0) {
@@ -1436,10 +1443,10 @@ export default function DowntimeTracker({
         idx === 0
           ? shiftReportTarget.startTime
           : resolveHmInsideSegment(
-              a.startHm,
-              shiftReportTarget.startTime,
-              shiftReportTarget.endTime
-            ),
+            a.startHm,
+            shiftReportTarget.startTime,
+            shiftReportTarget.endTime
+          ),
       reportedAtMs: (a as any).reportedAtMs ?? effectiveNowMs,
     }));
 
@@ -1485,7 +1492,7 @@ export default function DowntimeTracker({
     setIsSavingShiftReport(true);
     try {
       const targetMachine = targetMc || watch("nomorMc") || "R1";
-      const initialShift = normalizeBlockShiftGroup(activeBlock.shift || watch("groupId"), "A");
+      const initialShift = getInitialBlockShiftGroup(activeBlock, "A");
       const res = await saveBlockShiftReport({
         draftHeaderId: activeBlock.draftHeaderId,
         blockId: activeBlock.id,
@@ -2043,31 +2050,30 @@ export default function DowntimeTracker({
     const previousShiftProblems =
       resolvedPrevCat && prevShiftMergedDetails.length > 0
         ? [
-            {
-              kategori: resolvedPrevCat,
-              details: prevShiftMergedDetails,
-              pcsKe: "Semua",
-            },
-          ]
+          {
+            kategori: resolvedPrevCat,
+            details: prevShiftMergedDetails,
+            pcsKe: "Semua",
+          },
+        ]
         : resolvedPrevCat
-        ? [
+          ? [
             {
               kategori: resolvedPrevCat,
               details: [],
               pcsKe: "Semua",
             },
           ]
-        : [];
+          : [];
 
     const prevShiftLabel = activeBlock.shift || "A";
     const prevShiftOperationalDate = getShiftDate(new Date(now - 60 * 1000));
     const problemSummaryText =
       previousShiftProblems.length > 0
-        ? ` — Shift ${prevShiftLabel}: [Kode ${previousShiftProblems[0].kategori}] ${
-            previousShiftProblems[0].details.length > 0
-              ? previousShiftProblems[0].details.join(", ")
-              : PROBLEM_CATEGORIES.find((c) => c.id === previousShiftProblems[0].kategori)?.name || ""
-          }`
+        ? ` — Shift ${prevShiftLabel}: [Kode ${previousShiftProblems[0].kategori}] ${previousShiftProblems[0].details.length > 0
+          ? previousShiftProblems[0].details.join(", ")
+          : PROBLEM_CATEGORIES.find((c) => c.id === previousShiftProblems[0].kategori)?.name || ""
+        }`
         : "";
 
     const newLog = {
@@ -2505,7 +2511,7 @@ export default function DowntimeTracker({
       return fallback;
     };
 
-    const initialBlockGroup = resolveShiftCode(activeBlock.shift || watch("groupId"), "A");
+    const initialBlockGroup = getInitialBlockShiftGroup(activeBlock, "A");
     const shiftSegments = getShiftBoundarySegments(activeBlock.startTime, unblockTime, initialBlockGroup);
 
     if (activeBlock.isSimulatedLocal) {
@@ -2516,15 +2522,15 @@ export default function DowntimeTracker({
       const effectiveBlock =
         opts.preserveChecklist && lastKey && activeBlock.shiftReports?.[lastKey]
           ? {
-              ...activeBlock,
-              shiftReports: {
-                ...activeBlock.shiftReports,
-                [lastKey]: {
-                  ...activeBlock.shiftReports[lastKey],
-                  operatorName: finalOpName,
-                },
+            ...activeBlock,
+            shiftReports: {
+              ...activeBlock.shiftReports,
+              [lastKey]: {
+                ...activeBlock.shiftReports[lastKey],
+                operatorName: finalOpName,
               },
-            }
+            },
+          }
           : activeBlock;
 
       saveFinalizedSimulatedBatch({
@@ -2630,8 +2636,8 @@ export default function DowntimeTracker({
         const baseSegNote = matchedLog?.notes
           ? matchedLog.notes
           : isLast
-          ? `Selesai diperbaiki oleh ${opName} pada Shift ${opShift}`
-          : `Porsi perbaikan pada Shift ${opShift} (Auto-Split Jadwal Shift)`;
+            ? `Selesai diperbaiki oleh ${opName} pada Shift ${opShift}`
+            : `Porsi perbaikan pada Shift ${opShift} (Auto-Split Jadwal Shift)`;
 
         const combinedNotes = [
           baseSegNote,
@@ -2683,10 +2689,10 @@ export default function DowntimeTracker({
         const segOperatorId = segOpObj
           ? String(segOpObj.id)
           : logOperatorId
-          ? logOperatorId
-          : isLast
-          ? targetOpId
-          : watch("operatorId") || "";
+            ? logOperatorId
+            : isLast
+              ? targetOpId
+              : watch("operatorId") || "";
 
         const res: any = await submitMechanicDowntime({
           nomorMc: watch("nomorMc") || "",
@@ -2764,8 +2770,8 @@ export default function DowntimeTracker({
         const segOperatorId = segOpObj
           ? String(segOpObj.id)
           : currentLog.operatorId
-          ? String(currentLog.operatorId)
-          : watch("operatorId") || "";
+            ? String(currentLog.operatorId)
+            : watch("operatorId") || "";
 
         const res: any = await submitMechanicDowntime({
           nomorMc: watch("nomorMc") || "",
@@ -2873,7 +2879,7 @@ export default function DowntimeTracker({
     const curGrpObj = resolvedGroups.find(
       (g) => String(g.id) === rawGroupId || g.name === rawGroupId
     );
-    const initBlkGrp = normalizeBlockShiftGroup(activeBlock.shift || curGrpObj?.name, "A");
+    const initBlkGrp = getInitialBlockShiftGroup(activeBlock, normalizeBlockShiftGroup(curGrpObj?.name, "A"));
     const segs = getShiftBoundarySegments(activeBlock.startTime, Math.max(now, activeBlock.startTime + 60_000), initBlkGrp);
     const lastSeg = segs[segs.length - 1];
     const targetShiftGroup = lastSeg?.shiftGroup || initBlkGrp;
@@ -2918,13 +2924,12 @@ export default function DowntimeTracker({
       const missingPrev = segs
         .slice(0, -1)
         .filter((s) => !activeBlock.shiftReports?.[`${s.shiftDate}::${s.shiftGroup}`]).length;
-      const typedRep = lastSegReport as MachineBlockShiftReport;
       const summary =
-        Array.isArray(typedRep.activities) && typedRep.activities.length > 1
-          ? typedRep.activities
-              .map((a) => `[${a.kategori}] ${a.detail}`)
-              .join(" • ")
-          : `[${typedRep.kategori}] ${typedRep.detail}`;
+        Array.isArray(lastSegReport.activities) && lastSegReport.activities.length > 1
+          ? lastSegReport.activities
+            .map((a: any) => `[${a.kategori}] ${a.detail}`)
+            .join(" • ")
+          : `[${lastSegReport.kategori}] ${lastSegReport.detail}`;
       setQuickUnblockShiftKey(lastSegKey);
       setQuickUnblockMissingPrevCount(missingPrev);
       setQuickUnblockSummaryText(summary);
@@ -2964,16 +2969,14 @@ export default function DowntimeTracker({
   };
 
   const handleSwitchQuickUnblockToFullModal = () => {
-    const rep = (quickUnblockShiftKey ? activeBlock?.shiftReports?.[quickUnblockShiftKey] : undefined) as
-      | MachineBlockShiftReport
-      | undefined;
+    const rep = quickUnblockShiftKey ? activeBlock?.shiftReports?.[quickUnblockShiftKey] : undefined;
     if (rep) {
       const acts = Array.isArray(rep.activities) && rep.activities.length > 0
         ? rep.activities
         : [{ id: "0", kategori: rep.kategori || "D", detail: rep.detail, startTimeMs: Date.now() }];
       const cats: string[] = [];
       const detMap: Record<string, string[]> = {};
-      acts.forEach((a) => {
+      acts.forEach((a: any) => {
         const cid = a.kategori || "D";
         if (!cats.includes(cid)) cats.push(cid);
         if (!detMap[cid]) detMap[cid] = [];
@@ -4641,7 +4644,7 @@ export default function DowntimeTracker({
 
                 {/* Self-Report Checklist Per Shift */}
                 {(() => {
-                  const initGrp = normalizeBlockShiftGroup(activeBlock.shift || watch("groupId"), "A");
+                  const initGrp = getInitialBlockShiftGroup(activeBlock, "A");
                   const effectiveNow = activeBlock.isSimulatedLocal
                     ? Date.now() + simExtraHours * 3600 * 1000
                     : Date.now();
@@ -4793,57 +4796,6 @@ export default function DowntimeTracker({
                     </div>
                   );
                 })()}
-
-                {/* Handoff Logs List */}
-                {activeBlock.handoffLogs && activeBlock.handoffLogs.length > 1 && (
-                  <div
-                    className={cn(
-                      "rounded-2xl p-2.5 border space-y-1.5 max-h-36 overflow-y-auto custom-scrollbar transition-colors",
-                      isDark ? "bg-slate-950/80 border-slate-800" : "bg-white border-slate-200"
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "flex items-center gap-1.5 text-[9px] font-extrabold uppercase tracking-wider",
-                        isDark ? "text-slate-400" : "text-slate-600"
-                      )}
-                    >
-                      <ClipboardList className="w-3 h-3 shrink-0" />
-                      <span>Riwayat ({activeBlock.handoffLogs.length})</span>
-                    </div>
-                    {activeBlock.handoffLogs.map((log: any, lIdx: number) => {
-                      const shortDate = log.dateStr ? String(log.dateStr).replace(/\/\d{4}$/, "") : "";
-                      const compactNote = String(log.notes || "")
-                        .replace("Mulai Memblokir Mesin (Perbaikan Berlangsung)", "Mulai block mesin")
-                        .replace(/^Serah terima shift ke\s+/i, "Serah terima → ")
-                        .replace(/\s*\(via Header\)$/i, "");
-                      return (
-                        <div
-                          key={log.id || lIdx}
-                          className={cn(
-                            "text-[10px] px-2 py-1.5 rounded-xl border leading-snug transition-colors",
-                            isDark
-                              ? "text-slate-300 bg-slate-900 border-slate-800"
-                              : "text-slate-700 bg-slate-50 border-slate-100"
-                          )}
-                        >
-                          <div className="flex justify-between items-center gap-2 text-[9px] font-extrabold">
-                            <span className="flex items-center gap-1 min-w-0 truncate">
-                              <User className="w-2.5 h-2.5 text-slate-500 shrink-0" />
-                              <span className="truncate">{log.operatorName} ({formatShiftLabel(log.shift)})</span>
-                            </span>
-                            <span className="text-slate-400 shrink-0 tabular-nums">
-                              {shortDate} • {log.timestamp}
-                            </span>
-                          </div>
-                          <p className={cn("font-medium pl-3.5 mt-0.5 truncate", isDark ? "text-slate-400" : "text-slate-600")} title={log.notes}>
-                            {compactNote}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
 
                 {/* Action Buttons Container */}
                 <div className="pt-1.5 space-y-2">
@@ -6213,8 +6165,8 @@ export default function DowntimeTracker({
                       {problemSelectMode === "instant"
                         ? "Mode Instan: Klik tombol masalah langsung"
                         : problemSelectMode === "modular"
-                        ? "Mode Kombinasi: 1. Klik Objek, 2. Klik Kerusakan"
-                        : "Mode Fleksibel: Pilih tab kategori A–G lalu klik Objek + Kondisi"}
+                          ? "Mode Kombinasi: 1. Klik Objek, 2. Klik Kerusakan"
+                          : "Mode Fleksibel: Pilih tab kategori A–G lalu klik Objek + Kondisi"}
                     </p>
                   </div>
 
@@ -6379,8 +6331,8 @@ export default function DowntimeTracker({
                                 isActive
                                   ? "bg-[#0070bc] text-white border-[#0070bc] shadow-xs"
                                   : isDark
-                                  ? "bg-slate-800 text-slate-300 border-slate-700 hover:border-sky-500/60"
-                                  : "bg-white text-slate-600 border-slate-200 hover:border-sky-300 hover:bg-sky-50/60"
+                                    ? "bg-slate-800 text-slate-300 border-slate-700 hover:border-sky-500/60"
+                                    : "bg-white text-slate-600 border-slate-200 hover:border-sky-300 hover:bg-sky-50/60"
                               )}
                             >
                               {catSelectedCount > 0 && (
@@ -6428,8 +6380,8 @@ export default function DowntimeTracker({
                                     isPicked
                                       ? "bg-[#0070bc] text-white border-[#0070bc] shadow-xs ring-2 ring-[#0070bc]/20"
                                       : isDark
-                                      ? "bg-slate-900/70 text-slate-200 border-slate-700 hover:border-sky-400"
-                                      : "bg-slate-50/80 text-slate-700 border-slate-200 hover:border-sky-400 hover:bg-sky-50/60"
+                                        ? "bg-slate-900/70 text-slate-200 border-slate-700 hover:border-sky-400"
+                                        : "bg-slate-50/80 text-slate-700 border-slate-200 hover:border-sky-400 hover:bg-sky-50/60"
                                   )}
                                 >
                                   {obj}
@@ -6465,8 +6417,8 @@ export default function DowntimeTracker({
                                     isPicked
                                       ? "bg-rose-600 text-white border-rose-600 shadow-xs ring-2 ring-rose-500/20"
                                       : isDark
-                                      ? "bg-slate-900/70 text-slate-200 border-slate-700 hover:border-rose-400"
-                                      : "bg-slate-50/80 text-slate-700 border-slate-200 hover:border-rose-300 hover:bg-rose-50/60"
+                                        ? "bg-slate-900/70 text-slate-200 border-slate-700 hover:border-rose-400"
+                                        : "bg-slate-50/80 text-slate-700 border-slate-200 hover:border-rose-300 hover:bg-rose-50/60"
                                   )}
                                 >
                                   {act}
@@ -6537,481 +6489,481 @@ export default function DowntimeTracker({
                     </div>
                   );
                 })() : (
-                /* Filter Visible Categories: A & B default, C - G collapsible (or keep visible if selected) */
-                (() => {
-                  const visibleCategories = PROBLEM_CATEGORIES.filter((cat) => {
-                    if (showAllCategories) return true;
-                    if (cat.id === "A" || cat.id === "B") return true;
-                    if (currentCategories.includes(cat.id)) return true;
-                    return false;
-                  });
+                  /* Filter Visible Categories: A & B default, C - G collapsible (or keep visible if selected) */
+                  (() => {
+                    const visibleCategories = PROBLEM_CATEGORIES.filter((cat) => {
+                      if (showAllCategories) return true;
+                      if (cat.id === "A" || cat.id === "B") return true;
+                      if (currentCategories.includes(cat.id)) return true;
+                      return false;
+                    });
 
-                  return (
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-1 gap-2">
-                        {visibleCategories.map((cat) => (
-                          <div key={cat.id} className="flex flex-col gap-2">
-                            <label className="cursor-pointer">
-                              <input
-                                type="checkbox"
-                                name="kategori"
-                                value={cat.id}
-                                checked={currentCategories.includes(cat.id)}
-                                onChange={(e) => handleCategoryToggle(cat.id, e.target.checked)}
-                                className="peer sr-only"
-                              />
-                              <div
-                                className={cn(
-                                  "p-3 rounded-xl border-2 text-sm font-semibold transition-all flex items-center justify-between",
-                                  isDark
-                                    ? "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 peer-checked:border-sky-500 peer-checked:bg-sky-950/40 peer-checked:text-sky-300"
-                                    : "border-slate-100 bg-white text-slate-600 hover:border-slate-300 peer-checked:border-sky-500 peer-checked:bg-sky-50 peer-checked:text-sky-700"
-                                )}
-                              >
-                                <span>{cat.name}</span>
-                                {currentCategories.includes(cat.id) && (
-                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-sky-500 text-white shadow-2xs">
-                                    {(currentDetails[cat.id] || []).length} dipilih
-                                  </span>
-                                )}
-                              </div>
-                            </label>
+                    return (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-1 gap-2">
+                          {visibleCategories.map((cat) => (
+                            <div key={cat.id} className="flex flex-col gap-2">
+                              <label className="cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  name="kategori"
+                                  value={cat.id}
+                                  checked={currentCategories.includes(cat.id)}
+                                  onChange={(e) => handleCategoryToggle(cat.id, e.target.checked)}
+                                  className="peer sr-only"
+                                />
+                                <div
+                                  className={cn(
+                                    "p-3 rounded-xl border-2 text-sm font-semibold transition-all flex items-center justify-between",
+                                    isDark
+                                      ? "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 peer-checked:border-sky-500 peer-checked:bg-sky-950/40 peer-checked:text-sky-300"
+                                      : "border-slate-100 bg-white text-slate-600 hover:border-slate-300 peer-checked:border-sky-500 peer-checked:bg-sky-50 peer-checked:text-sky-700"
+                                  )}
+                                >
+                                  <span>{cat.name}</span>
+                                  {currentCategories.includes(cat.id) && (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-sky-500 text-white shadow-2xs">
+                                      {(currentDetails[cat.id] || []).length} dipilih
+                                    </span>
+                                  )}
+                                </div>
+                              </label>
 
-                            {currentCategories.includes(cat.id) && (
-                              <div className={cn(
-                                "pl-3.5 pr-2 py-3 border-l-2 border-sky-400 ml-2 space-y-3.5 rounded-r-xl mt-1.5 animate-in slide-in-from-top-2",
-                                isDark ? "bg-slate-900/60" : "bg-slate-50/50"
-                              )}>
-                                {problemSelectMode === "modular" ? (
-                                  /* MODE MODULAR (Objek + Aksi) */
-                                  <div className="space-y-3.5">
-                                    {/* Chips of currently selected problems in this category */}
-                                    <div>
-                                      <div className="flex items-center justify-between mb-1.5">
-                                        <span className={cn("text-[10px] font-extrabold uppercase tracking-wider", isDark ? "text-slate-400" : "text-slate-500")}>
-                                          Masalah Terpilih:
-                                        </span>
-                                        <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
-                                          {(currentDetails[cat.id] || []).length} dipilih
-                                        </span>
+                              {currentCategories.includes(cat.id) && (
+                                <div className={cn(
+                                  "pl-3.5 pr-2 py-3 border-l-2 border-sky-400 ml-2 space-y-3.5 rounded-r-xl mt-1.5 animate-in slide-in-from-top-2",
+                                  isDark ? "bg-slate-900/60" : "bg-slate-50/50"
+                                )}>
+                                  {problemSelectMode === "modular" ? (
+                                    /* MODE MODULAR (Objek + Aksi) */
+                                    <div className="space-y-3.5">
+                                      {/* Chips of currently selected problems in this category */}
+                                      <div>
+                                        <div className="flex items-center justify-between mb-1.5">
+                                          <span className={cn("text-[10px] font-extrabold uppercase tracking-wider", isDark ? "text-slate-400" : "text-slate-500")}>
+                                            Masalah Terpilih:
+                                          </span>
+                                          <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
+                                            {(currentDetails[cat.id] || []).length} dipilih
+                                          </span>
+                                        </div>
+                                        {(currentDetails[cat.id] || []).length === 0 ? (
+                                          <div className={cn("text-xs py-2 px-3 rounded-lg border border-dashed text-center italic", isDark ? "border-slate-800 text-slate-500" : "border-slate-200 text-slate-400")}>
+                                            Belum ada masalah dipilih. Klik Objek lalu klik Kerusakan di bawah.
+                                          </div>
+                                        ) : (
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {(currentDetails[cat.id] || []).map((detail) => (
+                                              <div
+                                                key={detail}
+                                                className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg bg-sky-600 text-white text-xs font-bold shadow-xs animate-fadeIn"
+                                              >
+                                                <span>{detail}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDetailToggle(cat.id, detail, false)}
+                                                  className="w-4 h-4 rounded-full hover:bg-sky-700 flex items-center justify-center cursor-pointer transition-colors"
+                                                  title="Hapus masalah"
+                                                >
+                                                  <X className="w-3 h-3 text-white" />
+                                                </button>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
                                       </div>
-                                      {(currentDetails[cat.id] || []).length === 0 ? (
-                                        <div className={cn("text-xs py-2 px-3 rounded-lg border border-dashed text-center italic", isDark ? "border-slate-800 text-slate-500" : "border-slate-200 text-slate-400")}>
-                                          Belum ada masalah dipilih. Klik Objek lalu klik Kerusakan di bawah.
+
+                                      {/* Modular Object and Action pickers */}
+                                      {modularDefinitions[cat.id] ? (
+                                        <div className="space-y-3">
+                                          {/* Step 1: Objek */}
+                                          <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between">
+                                              <div className="flex items-center gap-2">
+                                                <span className={cn(
+                                                  "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
+                                                  isDark ? "text-sky-300 bg-sky-950/80 border-sky-800/70" : "text-sky-800 bg-sky-100/90 border-sky-200/70"
+                                                )}>
+                                                  1. Pilih Objek / Komponen
+                                                </span>
+                                              </div>
+                                              {modularBuilderState[cat.id]?.obj && (
+                                                <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400">
+                                                  Dipilih: <span className="underline">{modularBuilderState[cat.id]?.obj}</span>
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                                              {(modularDefinitions[cat.id]?.objects || []).map((obj) => {
+                                                const isSelected = modularBuilderState[cat.id]?.obj === obj;
+                                                return (
+                                                  <button
+                                                    key={obj}
+                                                    type="button"
+                                                    onClick={() => handleModularObjectClick(cat.id, obj)}
+                                                    className={cn(
+                                                      "p-2 min-h-[44px] flex items-center justify-center rounded-xl border text-[11px] sm:text-xs font-semibold text-center transition-all cursor-pointer shadow-2xs active:scale-95 leading-snug break-words [overflow-wrap:anywhere]",
+                                                      isSelected
+                                                        ? "bg-sky-600 border-sky-500 text-white font-bold ring-2 ring-sky-300 dark:ring-sky-700 shadow-xs"
+                                                        : isDark
+                                                          ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+                                                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                                    )}
+                                                  >
+                                                    {typeof obj === "string" ? obj.replace(/\//g, "/\u200B") : obj}
+                                                  </button>
+                                                );
+                                              })}
+                                            </div>
+                                          </div>
+
+                                          {/* Step 2: Aksi / Kerusakan */}
+                                          <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between">
+                                              <div className="flex items-center gap-2">
+                                                <span className={cn(
+                                                  "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
+                                                  isDark ? "text-sky-300 bg-sky-950/80 border-sky-800/70" : "text-sky-800 bg-sky-100/90 border-sky-200/70"
+                                                )}>
+                                                  2. Pilih Aksi / Kerusakan
+                                                </span>
+                                              </div>
+                                              {modularBuilderState[cat.id]?.act && (
+                                                <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400">
+                                                  Dipilih: <span className="underline">{modularBuilderState[cat.id]?.act}</span>
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                                              {(modularDefinitions[cat.id]?.actions || []).map((act) => {
+                                                const isActionClicked = modularBuilderState[cat.id]?.act === act;
+                                                return (
+                                                  <button
+                                                    key={act}
+                                                    type="button"
+                                                    onClick={() => handleModularActionClick(cat.id, act)}
+                                                    className={cn(
+                                                      "p-2 min-h-[44px] flex items-center justify-center rounded-xl border text-[11px] sm:text-xs font-semibold text-center transition-all cursor-pointer shadow-2xs active:scale-95 leading-snug break-words [overflow-wrap:anywhere]",
+                                                      isActionClicked
+                                                        ? "bg-sky-600 border-sky-500 text-white font-bold ring-2 ring-sky-300 dark:ring-sky-700 shadow-xs"
+                                                        : isDark
+                                                          ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+                                                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                                    )}
+                                                  >
+                                                    {typeof act === "string" ? act.replace(/\//g, "/\u200B") : act}
+                                                  </button>
+                                                );
+                                              })}
+                                            </div>
+                                          </div>
                                         </div>
                                       ) : (
-                                        <div className="flex flex-wrap gap-1.5">
-                                          {(currentDetails[cat.id] || []).map((detail) => (
-                                            <div
-                                              key={detail}
-                                              className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg bg-sky-600 text-white text-xs font-bold shadow-xs animate-fadeIn"
-                                            >
-                                              <span>{detail}</span>
-                                              <button
-                                                type="button"
-                                                onClick={() => handleDetailToggle(cat.id, detail, false)}
-                                                className="w-4 h-4 rounded-full hover:bg-sky-700 flex items-center justify-center cursor-pointer transition-colors"
-                                                title="Hapus masalah"
-                                              >
-                                                <X className="w-3 h-3 text-white" />
-                                              </button>
-                                            </div>
-                                          ))}
+                                        <div className={cn("text-xs p-3 rounded-lg border", isDark ? "border-slate-800 bg-slate-900 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-600")}>
+                                          Pilihan kombinasi untuk kategori ini belum tersedia. Gunakan Mode Instan atau ketik manual.
                                         </div>
                                       )}
-                                    </div>
 
-                                    {/* Modular Object and Action pickers */}
-                                    {modularDefinitions[cat.id] ? (
-                                      <div className="space-y-3">
-                                        {/* Step 1: Objek */}
-                                        <div className="space-y-1.5">
-                                          <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                              <span className={cn(
-                                                "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
-                                                isDark ? "text-sky-300 bg-sky-950/80 border-sky-800/70" : "text-sky-800 bg-sky-100/90 border-sky-200/70"
-                                              )}>
-                                                1. Pilih Objek / Komponen
-                                              </span>
-                                            </div>
-                                            {modularBuilderState[cat.id]?.obj && (
-                                              <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400">
-                                                Dipilih: <span className="underline">{modularBuilderState[cat.id]?.obj}</span>
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                                            {(modularDefinitions[cat.id]?.objects || []).map((obj) => {
-                                              const isSelected = modularBuilderState[cat.id]?.obj === obj;
-                                              return (
-                                                <button
-                                                  key={obj}
-                                                  type="button"
-                                                  onClick={() => handleModularObjectClick(cat.id, obj)}
-                                                  className={cn(
-                                                    "p-2 min-h-[44px] flex items-center justify-center rounded-xl border text-[11px] sm:text-xs font-semibold text-center transition-all cursor-pointer shadow-2xs active:scale-95 leading-snug break-words [overflow-wrap:anywhere]",
-                                                    isSelected
-                                                      ? "bg-sky-600 border-sky-500 text-white font-bold ring-2 ring-sky-300 dark:ring-sky-700 shadow-xs"
-                                                      : isDark
-                                                        ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-                                                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                                                  )}
-                                                >
-                                                  {typeof obj === "string" ? obj.replace(/\//g, "/\u200B") : obj}
-                                                </button>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
+                                      {/* Input Nomor Blok di Mode Modular jika ada masalah terpilih */}
+                                      {showBlockInput !== false && (currentDetails[cat.id] || []).length > 0 && (() => {
+                                        const selectedList = currentDetails[cat.id] || [];
+                                        const reqDetails = selectedList.filter((d) => isDefectRequiringBlock(d));
+                                        const isRequired = reqDetails.length > 0;
+                                        const isMissing = isRequired && (!currentBloks[cat.id] || currentBloks[cat.id]?.trim() === "");
+                                        return renderBlockInputForCategory(cat.id, isRequired, isMissing, selectedList);
+                                      })()}
 
-                                        {/* Step 2: Aksi / Kerusakan */}
-                                        <div className="space-y-1.5">
-                                          <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                              <span className={cn(
-                                                "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
-                                                isDark ? "text-sky-300 bg-sky-950/80 border-sky-800/70" : "text-sky-800 bg-sky-100/90 border-sky-200/70"
-                                              )}>
-                                                2. Pilih Aksi / Kerusakan
-                                              </span>
-                                            </div>
-                                            {modularBuilderState[cat.id]?.act && (
-                                              <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400">
-                                                Dipilih: <span className="underline">{modularBuilderState[cat.id]?.act}</span>
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                                            {(modularDefinitions[cat.id]?.actions || []).map((act) => {
-                                              const isActionClicked = modularBuilderState[cat.id]?.act === act;
-                                              return (
-                                                <button
-                                                  key={act}
-                                                  type="button"
-                                                  onClick={() => handleModularActionClick(cat.id, act)}
-                                                  className={cn(
-                                                    "p-2 min-h-[44px] flex items-center justify-center rounded-xl border text-[11px] sm:text-xs font-semibold text-center transition-all cursor-pointer shadow-2xs active:scale-95 leading-snug break-words [overflow-wrap:anywhere]",
-                                                    isActionClicked
-                                                      ? "bg-sky-600 border-sky-500 text-white font-bold ring-2 ring-sky-300 dark:ring-sky-700 shadow-xs"
-                                                      : isDark
-                                                        ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-                                                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                                                  )}
-                                                >
-                                                  {typeof act === "string" ? act.replace(/\//g, "/\u200B") : act}
-                                                </button>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div className={cn("text-xs p-3 rounded-lg border", isDark ? "border-slate-800 bg-slate-900 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-600")}>
-                                        Pilihan kombinasi untuk kategori ini belum tersedia. Gunakan Mode Instan atau ketik manual.
-                                      </div>
-                                    )}
-
-                                    {/* Input Nomor Blok di Mode Modular jika ada masalah terpilih */}
-                                    {showBlockInput !== false && (currentDetails[cat.id] || []).length > 0 && (() => {
-                                      const selectedList = currentDetails[cat.id] || [];
-                                      const reqDetails = selectedList.filter((d) => isDefectRequiringBlock(d));
-                                      const isRequired = reqDetails.length > 0;
-                                      const isMissing = isRequired && (!currentBloks[cat.id] || currentBloks[cat.id]?.trim() === "");
-                                      return renderBlockInputForCategory(cat.id, isRequired, isMissing, selectedList);
-                                    })()}
-
-                                    {/* Input Masalah Baru (2 Kolom: Objek + Aksi) */}
-                                    <div className={cn("mt-3 pt-3 border-t", isDark ? "border-slate-800" : "border-sky-100")}>
-                                      <label className={cn("text-[10px] font-bold uppercase mb-1.5 flex items-center justify-between", isDark ? "text-slate-400" : "text-slate-600")}>
-                                        <span className="flex items-center gap-1">
-                                          <Edit3 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                                          Input Masalah Kustom
-                                        </span>
-                                        {manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim() && (
-                                          <span className="text-[10px] font-black text-sky-600 dark:text-sky-400">
-                                            = {getCanonicalProblemDetail(cat.id, manualInputObjek[cat.id], manualInputAksi[cat.id])}
+                                      {/* Input Masalah Baru (2 Kolom: Objek + Aksi) */}
+                                      <div className={cn("mt-3 pt-3 border-t", isDark ? "border-slate-800" : "border-sky-100")}>
+                                        <label className={cn("text-[10px] font-bold uppercase mb-1.5 flex items-center justify-between", isDark ? "text-slate-400" : "text-slate-600")}>
+                                          <span className="flex items-center gap-1">
+                                            <Edit3 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                                            Input Masalah Kustom
                                           </span>
-                                        )}
-                                      </label>
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
-                                        <input
-                                          type="text"
-                                          list={`dt-objek-${cat.id}`}
-                                          value={manualInputObjek[cat.id] || ""}
-                                          onChange={(e) => handleManualObjekChange(cat.id, e.target.value)}
-                                          placeholder="1. Objek (contoh: L1, Benang...)"
-                                          className={cn(
-                                            "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
-                                            isDark
-                                              ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
-                                              : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                          {manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim() && (
+                                            <span className="text-[10px] font-black text-sky-600 dark:text-sky-400">
+                                              = {getCanonicalProblemDetail(cat.id, manualInputObjek[cat.id], manualInputAksi[cat.id])}
+                                            </span>
                                           )}
-                                        />
-                                        <datalist id={`dt-objek-${cat.id}`}>
-                                          {(modularDefinitions[cat.id]?.objects || []).map((o) => (
-                                            <option key={o} value={o} />
-                                          ))}
-                                        </datalist>
+                                        </label>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
+                                          <input
+                                            type="text"
+                                            list={`dt-objek-${cat.id}`}
+                                            value={manualInputObjek[cat.id] || ""}
+                                            onChange={(e) => handleManualObjekChange(cat.id, e.target.value)}
+                                            placeholder="1. Objek (contoh: L1, Benang...)"
+                                            className={cn(
+                                              "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
+                                              isDark
+                                                ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
+                                                : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                            )}
+                                          />
+                                          <datalist id={`dt-objek-${cat.id}`}>
+                                            {(modularDefinitions[cat.id]?.objects || []).map((o) => (
+                                              <option key={o} value={o} />
+                                            ))}
+                                          </datalist>
 
-                                        <input
-                                          type="text"
-                                          list={`dt-aksi-${cat.id}`}
-                                          value={manualInputAksi[cat.id] || ""}
-                                          onChange={(e) => handleManualAksiChange(cat.id, e.target.value)}
-                                          placeholder="2. Aksi (contoh: Putus, Narik...)"
-                                          className={cn(
-                                            "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
-                                            isDark
-                                              ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
-                                              : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
-                                          )}
-                                        />
-                                        <datalist id={`dt-aksi-${cat.id}`}>
-                                          {(modularDefinitions[cat.id]?.actions || []).map((a) => (
-                                            <option key={a} value={a} />
-                                          ))}
-                                        </datalist>
-                                      </div>
+                                          <input
+                                            type="text"
+                                            list={`dt-aksi-${cat.id}`}
+                                            value={manualInputAksi[cat.id] || ""}
+                                            onChange={(e) => handleManualAksiChange(cat.id, e.target.value)}
+                                            placeholder="2. Aksi (contoh: Putus, Narik...)"
+                                            className={cn(
+                                              "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
+                                              isDark
+                                                ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
+                                                : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                            )}
+                                          />
+                                          <datalist id={`dt-aksi-${cat.id}`}>
+                                            {(modularDefinitions[cat.id]?.actions || []).map((a) => (
+                                              <option key={a} value={a} />
+                                            ))}
+                                          </datalist>
+                                        </div>
 
-                                      <div className="flex items-center justify-end">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleAddManualDetail(cat.id)}
-                                          disabled={!(manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim())}
-                                          className="px-4 py-2 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-lg disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                                        >
-                                          <Plus className="w-3.5 h-3.5" />
-                                          <span>Tambah Masalah (Objek + Aksi)</span>
-                                        </button>
+                                        <div className="flex items-center justify-end">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleAddManualDetail(cat.id)}
+                                            disabled={!(manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim())}
+                                            className="px-4 py-2 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-lg disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                                          >
+                                            <Plus className="w-3.5 h-3.5" />
+                                            <span>Tambah Masalah (Objek + Aksi)</span>
+                                          </button>
+                                        </div>
                                       </div>
                                     </div>
-                                  </div>
-                                ) : (
-                                  /* MODE INSTAN (Pilihan Cepat) */
-                                  (() => {
-                                    const predefinedGroups = dynamicGroupMapping[cat.id] || GROUPED_PROBLEM_DETAILS[cat.id] || [];
-                                    const activeGroups = predefinedGroups.filter((g) => g.items && g.items.length > 0);
-                                    const allKnownItems = new Set(activeGroups.flatMap((g) => g.items));
-                                    const customInputDetails = (currentDetails[cat.id] || []).filter((d) => !allKnownItems.has(d));
+                                  ) : (
+                                    /* MODE INSTAN (Pilihan Cepat) */
+                                    (() => {
+                                      const predefinedGroups = dynamicGroupMapping[cat.id] || GROUPED_PROBLEM_DETAILS[cat.id] || [];
+                                      const activeGroups = predefinedGroups.filter((g) => g.items && g.items.length > 0);
+                                      const allKnownItems = new Set(activeGroups.flatMap((g) => g.items));
+                                      const customInputDetails = (currentDetails[cat.id] || []).filter((d) => !allKnownItems.has(d));
 
-                                    return (
-                                      <div className="space-y-3">
-                                        {activeGroups.map((group, gIdx) => {
-                                          const selectedInThisGroup = group.items.filter((item) => currentDetails[cat.id]?.includes(item));
-                                          const hasSelectedInThisGroup = selectedInThisGroup.length > 0;
+                                      return (
+                                        <div className="space-y-3">
+                                          {activeGroups.map((group, gIdx) => {
+                                            const selectedInThisGroup = group.items.filter((item) => currentDetails[cat.id]?.includes(item));
+                                            const hasSelectedInThisGroup = selectedInThisGroup.length > 0;
 
-                                          return (
-                                            <div key={gIdx} className="space-y-1.5">
-                                              <div className="flex items-center gap-2 pt-1 first:pt-0">
+                                            return (
+                                              <div key={gIdx} className="space-y-1.5">
+                                                <div className="flex items-center gap-2 pt-1 first:pt-0">
+                                                  <span className={cn(
+                                                    "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
+                                                    isDark
+                                                      ? "text-sky-300 bg-sky-950/80 border-sky-800/70"
+                                                      : "text-sky-800 bg-sky-100/90 border-sky-200/70"
+                                                  )}>
+                                                    {group.groupName}
+                                                  </span>
+                                                  <div className={cn("flex-1 h-px", isDark ? "bg-slate-800" : "bg-slate-200/80")} />
+                                                </div>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                  {group.items.map((detail) => (
+                                                    <label key={detail} className="cursor-pointer">
+                                                      <input
+                                                        type="checkbox"
+                                                        name={`detail-${cat.id}`}
+                                                        value={detail}
+                                                        checked={currentDetails[cat.id]?.includes(detail) || false}
+                                                        onChange={(e) => handleDetailToggle(cat.id, detail, e.target.checked)}
+                                                        className="peer sr-only"
+                                                      />
+                                                      <div className={cn(
+                                                        "p-2.5 rounded-lg border text-xs font-semibold transition-all text-center shadow-2xs cursor-pointer",
+                                                        isDark
+                                                          ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700 peer-checked:bg-sky-600 peer-checked:border-sky-500 peer-checked:text-white"
+                                                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 peer-checked:bg-sky-500 peer-checked:border-sky-500 peer-checked:text-white"
+                                                      )}>
+                                                        {detail}
+                                                      </div>
+                                                    </label>
+                                                  ))}
+                                                </div>
+
+                                              </div>
+                                            );
+                                          })}
+
+                                          {customInputDetails.length > 0 && (
+                                            <div className="space-y-1.5 pt-1">
+                                              <div className="flex items-center gap-2">
                                                 <span className={cn(
                                                   "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
                                                   isDark
-                                                    ? "text-sky-300 bg-sky-950/80 border-sky-800/70"
-                                                    : "text-sky-800 bg-sky-100/90 border-sky-200/70"
+                                                    ? "text-amber-200 bg-amber-950/80 border-amber-800"
+                                                    : "text-amber-800 bg-amber-100 border-amber-200"
                                                 )}>
-                                                  {group.groupName}
+                                                  Input Manual / Kombinasi
                                                 </span>
                                                 <div className={cn("flex-1 h-px", isDark ? "bg-slate-800" : "bg-slate-200/80")} />
                                               </div>
                                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                {group.items.map((detail) => (
-                                                  <label key={detail} className="cursor-pointer">
-                                                    <input
-                                                      type="checkbox"
-                                                      name={`detail-${cat.id}`}
-                                                      value={detail}
-                                                      checked={currentDetails[cat.id]?.includes(detail) || false}
-                                                      onChange={(e) => handleDetailToggle(cat.id, detail, e.target.checked)}
-                                                      className="peer sr-only"
-                                                    />
-                                                    <div className={cn(
-                                                      "p-2.5 rounded-lg border text-xs font-semibold transition-all text-center shadow-2xs cursor-pointer",
-                                                      isDark
-                                                        ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700 peer-checked:bg-sky-600 peer-checked:border-sky-500 peer-checked:text-white"
-                                                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 peer-checked:bg-sky-500 peer-checked:border-sky-500 peer-checked:text-white"
-                                                    )}>
-                                                      {detail}
+                                                {customInputDetails.map((customDetail) => (
+                                                  <div key={customDetail} className="relative flex items-center">
+                                                    <div className="flex-1 p-2.5 rounded-lg border border-sky-500 bg-sky-500 text-white text-xs font-semibold flex items-center justify-between shadow-xs">
+                                                      <span className="truncate">{customDetail}</span>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => handleRemoveCustomDetail(cat.id, customDetail)}
+                                                        className="ml-1 p-0.5 hover:bg-sky-600 rounded text-white cursor-pointer"
+                                                        title="Hapus detail"
+                                                      >
+                                                        <X className="w-3.5 h-3.5" />
+                                                      </button>
                                                     </div>
-                                                  </label>
+                                                  </div>
                                                 ))}
                                               </div>
-
                                             </div>
-                                          );
-                                        })}
+                                          )}
 
-                                        {customInputDetails.length > 0 && (
-                                          <div className="space-y-1.5 pt-1">
-                                            <div className="flex items-center gap-2">
-                                              <span className={cn(
-                                                "text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded border shadow-2xs",
-                                                isDark
-                                                  ? "text-amber-200 bg-amber-950/80 border-amber-800"
-                                                  : "text-amber-800 bg-amber-100 border-amber-200"
-                                              )}>
-                                                Input Manual / Kombinasi
-                                              </span>
-                                              <div className={cn("flex-1 h-px", isDark ? "bg-slate-800" : "bg-slate-200/80")} />
-                                            </div>
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                              {customInputDetails.map((customDetail) => (
-                                                <div key={customDetail} className="relative flex items-center">
-                                                  <div className="flex-1 p-2.5 rounded-lg border border-sky-500 bg-sky-500 text-white text-xs font-semibold flex items-center justify-between shadow-xs">
-                                                    <span className="truncate">{customDetail}</span>
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => handleRemoveCustomDetail(cat.id, customDetail)}
-                                                      className="ml-1 p-0.5 hover:bg-sky-600 rounded text-white cursor-pointer"
-                                                      title="Hapus detail"
-                                                    >
-                                                      <X className="w-3.5 h-3.5" />
-                                                    </button>
-                                                  </div>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          </div>
-                                        )}
+                                          {/* Input Nomor Blok di Mode Instan (Per Kategori) */}
+                                          {showBlockInput !== false && (currentDetails[cat.id] || []).length > 0 && (() => {
+                                            const selectedList = currentDetails[cat.id] || [];
+                                            const reqDetails = selectedList.filter((d) => isDefectRequiringBlock(d));
+                                            const isRequired = reqDetails.length > 0;
+                                            const isMissing = isRequired && (!currentBloks[cat.id] || currentBloks[cat.id]?.trim() === "");
+                                            return renderBlockInputForCategory(cat.id, isRequired, isMissing, selectedList);
+                                          })()}
 
-                                        {/* Input Nomor Blok di Mode Instan (Per Kategori) */}
-                                        {showBlockInput !== false && (currentDetails[cat.id] || []).length > 0 && (() => {
-                                          const selectedList = currentDetails[cat.id] || [];
-                                          const reqDetails = selectedList.filter((d) => isDefectRequiringBlock(d));
-                                          const isRequired = reqDetails.length > 0;
-                                          const isMissing = isRequired && (!currentBloks[cat.id] || currentBloks[cat.id]?.trim() === "");
-                                          return renderBlockInputForCategory(cat.id, isRequired, isMissing, selectedList);
-                                        })()}
-
-                                        {/* Input Masalah Kustom (2 Kolom: Objek + Aksi) di Mode Instan */}
-                                        {(cat.id === "G" || openCustomInputCats[cat.id]) ? (
-                                          <div className={cn("mt-3 pt-3 border-t", isDark ? "border-slate-800" : "border-sky-100")}>
-                                            <label className={cn("text-[10px] font-bold uppercase mb-1.5 flex items-center justify-between", isDark ? "text-slate-400" : "text-slate-600")}>
-                                              <span className="flex items-center gap-1">
-                                                <Edit3 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                                                Input Masalah Kustom
-                                              </span>
-                                              {manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim() && (
-                                                <span className="text-[10px] font-black text-sky-600 dark:text-sky-400">
-                                                  = {getCanonicalProblemDetail(cat.id, manualInputObjek[cat.id], manualInputAksi[cat.id])}
+                                          {/* Input Masalah Kustom (2 Kolom: Objek + Aksi) di Mode Instan */}
+                                          {(cat.id === "G" || openCustomInputCats[cat.id]) ? (
+                                            <div className={cn("mt-3 pt-3 border-t", isDark ? "border-slate-800" : "border-sky-100")}>
+                                              <label className={cn("text-[10px] font-bold uppercase mb-1.5 flex items-center justify-between", isDark ? "text-slate-400" : "text-slate-600")}>
+                                                <span className="flex items-center gap-1">
+                                                  <Edit3 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                                                  Input Masalah Kustom
                                                 </span>
-                                              )}
-                                            </label>
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
-                                              <input
-                                                type="text"
-                                                list={`dt-inst-objek-${cat.id}`}
-                                                value={manualInputObjek[cat.id] || ""}
-                                                onChange={(e) => handleManualObjekChange(cat.id, e.target.value)}
-                                                placeholder="1. Objek (contoh: L1, Benang...)"
-                                                className={cn(
-                                                  "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
-                                                  isDark
-                                                    ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
-                                                    : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                                {manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim() && (
+                                                  <span className="text-[10px] font-black text-sky-600 dark:text-sky-400">
+                                                    = {getCanonicalProblemDetail(cat.id, manualInputObjek[cat.id], manualInputAksi[cat.id])}
+                                                  </span>
                                                 )}
-                                              />
-                                              <datalist id={`dt-inst-objek-${cat.id}`}>
-                                                {(modularDefinitions[cat.id]?.objects || []).map((o) => (
-                                                  <option key={o} value={o} />
-                                                ))}
-                                              </datalist>
+                                              </label>
+                                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
+                                                <input
+                                                  type="text"
+                                                  list={`dt-inst-objek-${cat.id}`}
+                                                  value={manualInputObjek[cat.id] || ""}
+                                                  onChange={(e) => handleManualObjekChange(cat.id, e.target.value)}
+                                                  placeholder="1. Objek (contoh: L1, Benang...)"
+                                                  className={cn(
+                                                    "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
+                                                    isDark
+                                                      ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
+                                                      : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                                  )}
+                                                />
+                                                <datalist id={`dt-inst-objek-${cat.id}`}>
+                                                  {(modularDefinitions[cat.id]?.objects || []).map((o) => (
+                                                    <option key={o} value={o} />
+                                                  ))}
+                                                </datalist>
 
-                                              <input
-                                                type="text"
-                                                list={`dt-inst-aksi-${cat.id}`}
-                                                value={manualInputAksi[cat.id] || ""}
-                                                onChange={(e) => handleManualAksiChange(cat.id, e.target.value)}
-                                                placeholder="2. Aksi (contoh: Putus, Narik...)"
-                                                className={cn(
-                                                  "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
-                                                  isDark
-                                                    ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
-                                                    : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                                <input
+                                                  type="text"
+                                                  list={`dt-inst-aksi-${cat.id}`}
+                                                  value={manualInputAksi[cat.id] || ""}
+                                                  onChange={(e) => handleManualAksiChange(cat.id, e.target.value)}
+                                                  placeholder="2. Aksi (contoh: Putus, Narik...)"
+                                                  className={cn(
+                                                    "px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium",
+                                                    isDark
+                                                      ? "border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500"
+                                                      : "border-slate-200 bg-white text-slate-800 placeholder:text-slate-400"
+                                                  )}
+                                                />
+                                                <datalist id={`dt-inst-aksi-${cat.id}`}>
+                                                  {(modularDefinitions[cat.id]?.actions || []).map((a) => (
+                                                    <option key={a} value={a} />
+                                                  ))}
+                                                </datalist>
+                                              </div>
+
+                                              <div className="flex items-center justify-end gap-2">
+                                                {cat.id !== "G" && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setOpenCustomInputCats((prev) => ({ ...prev, [cat.id]: false }))}
+                                                    className="text-xs text-slate-400 hover:text-slate-600 px-2 py-1.5 cursor-pointer font-bold"
+                                                    title="Tutup input kustom"
+                                                  >
+                                                    Batal
+                                                  </button>
                                                 )}
-                                              />
-                                              <datalist id={`dt-inst-aksi-${cat.id}`}>
-                                                {(modularDefinitions[cat.id]?.actions || []).map((a) => (
-                                                  <option key={a} value={a} />
-                                                ))}
-                                              </datalist>
-                                            </div>
-
-                                            <div className="flex items-center justify-end gap-2">
-                                              {cat.id !== "G" && (
                                                 <button
                                                   type="button"
-                                                  onClick={() => setOpenCustomInputCats((prev) => ({ ...prev, [cat.id]: false }))}
-                                                  className="text-xs text-slate-400 hover:text-slate-600 px-2 py-1.5 cursor-pointer font-bold"
-                                                  title="Tutup input kustom"
+                                                  onClick={() => handleAddManualDetail(cat.id)}
+                                                  disabled={!(manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim())}
+                                                  className="px-4 py-2 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-lg disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer shadow-2xs"
                                                 >
-                                                  Batal
+                                                  <Plus className="w-3.5 h-3.5" />
+                                                  <span>Tambah Masalah (Objek + Aksi)</span>
                                                 </button>
-                                              )}
+                                              </div>
+                                            </div>
+                                          ) : (
+                                            <div className={cn("mt-2 pt-2 border-t", isDark ? "border-slate-800/80" : "border-slate-100")}>
                                               <button
                                                 type="button"
-                                                onClick={() => handleAddManualDetail(cat.id)}
-                                                disabled={!(manualInputObjek[cat.id]?.trim() && manualInputAksi[cat.id]?.trim())}
-                                                className="px-4 py-2 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-lg disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                                                onClick={() => setOpenCustomInputCats((prev) => ({ ...prev, [cat.id]: true }))}
+                                                className={cn(
+                                                  "text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer",
+                                                  isDark ? "text-slate-400 hover:text-sky-400" : "text-slate-500 hover:text-sky-600"
+                                                )}
                                               >
                                                 <Plus className="w-3.5 h-3.5" />
-                                                <span>Tambah Masalah (Objek + Aksi)</span>
+                                                <span>+ Tambah Masalah Lain di Kategori Ini</span>
                                               </button>
                                             </div>
-                                          </div>
-                                        ) : (
-                                          <div className={cn("mt-2 pt-2 border-t", isDark ? "border-slate-800/80" : "border-slate-100")}>
-                                            <button
-                                              type="button"
-                                              onClick={() => setOpenCustomInputCats((prev) => ({ ...prev, [cat.id]: true }))}
-                                              className={cn(
-                                                "text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer",
-                                                isDark ? "text-slate-400 hover:text-sky-400" : "text-slate-500 hover:text-sky-600"
-                                              )}
-                                            >
-                                              <Plus className="w-3.5 h-3.5" />
-                                              <span>+ Tambah Masalah Lain di Kategori Ini</span>
-                                            </button>
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })()
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })()
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
 
-                      {/* Tombol Collapsible: Tampilkan Semua Kategori (C - G) vs Sembunyikan */}
-                      <div className="pt-1.5">
-                        <button
-                          type="button"
-                          onClick={handleToggleShowAllCategories}
-                          className={cn(
-                            "w-full py-2.5 px-4 rounded-xl border border-dashed flex items-center justify-center gap-2 text-xs font-bold transition-all cursor-pointer shadow-2xs active:scale-[0.99]",
-                            isDark
-                              ? "border-slate-700 bg-slate-900/60 hover:bg-slate-800 text-slate-300"
-                              : "border-slate-300 bg-slate-50/80 hover:bg-slate-100 text-slate-600"
-                          )}
-                        >
-                          {showAllCategories ? (
-                            <>
-                              <ChevronUp className="w-4 h-4 text-sky-500" />
-                              <span>Sembunyikan Kategori Lainnya (Hanya Tampilkan Kode A & B)</span>
-                            </>
-                          ) : (
-                            <>
-                              <ChevronDown className="w-4 h-4 text-sky-500" />
-                              <span>Tampilkan Semua Kategori Masalah (Kode C - G)</span>
-                            </>
-                          )}
-                        </button>
+                        {/* Tombol Collapsible: Tampilkan Semua Kategori (C - G) vs Sembunyikan */}
+                        <div className="pt-1.5">
+                          <button
+                            type="button"
+                            onClick={handleToggleShowAllCategories}
+                            className={cn(
+                              "w-full py-2.5 px-4 rounded-xl border border-dashed flex items-center justify-center gap-2 text-xs font-bold transition-all cursor-pointer shadow-2xs active:scale-[0.99]",
+                              isDark
+                                ? "border-slate-700 bg-slate-900/60 hover:bg-slate-800 text-slate-300"
+                                : "border-slate-300 bg-slate-50/80 hover:bg-slate-100 text-slate-600"
+                            )}
+                          >
+                            {showAllCategories ? (
+                              <>
+                                <ChevronUp className="w-4 h-4 text-sky-500" />
+                                <span>Sembunyikan Kategori Lainnya (Hanya Tampilkan Kode A & B)</span>
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="w-4 h-4 text-sky-500" />
+                                <span>Tampilkan Semua Kategori Masalah (Kode C - G)</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })())}
+                    );
+                  })())}
               </div>
             </div>
 
@@ -8003,9 +7955,35 @@ export default function DowntimeTracker({
               {(() => {
                 const reportsObj: Record<string, MachineBlockShiftReport> = activeBlock?.shiftReports || {};
                 const targetKey = `${shiftReportTarget.shiftDate}::${shiftReportTarget.shiftGroup}`;
+                const initGrp = getInitialBlockShiftGroup(activeBlock, "A");
+                const effectiveNow = activeBlock?.isSimulatedLocal
+                  ? Date.now() + simExtraHours * 3600 * 1000
+                  : Date.now();
+                const segs = activeBlock
+                  ? getShiftBoundarySegments(
+                    activeBlock.startTime,
+                    Math.max(effectiveNow, (activeBlock.startTime || Date.now()) + 60 * 1000),
+                    initGrp
+                  )
+                  : [];
+                const segOrder = new Map<string, number>();
+                segs.forEach((s, i) => segOrder.set(`${s.shiftDate}::${s.shiftGroup}`, i));
+                const targetIdx = segOrder.has(targetKey) ? segOrder.get(targetKey)! : Number.MAX_SAFE_INTEGER;
                 const filledEntries = Object.entries(reportsObj)
-                  .filter(([k, v]) => k !== targetKey && v && v.operatorName && v.detail)
-                  .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+                  .filter(([k, v]) => {
+                    if (k === targetKey || !v || !v.operatorName || !v.detail) return false;
+                    const entryIdx = segOrder.get(k);
+                    if (entryIdx !== undefined && targetIdx !== Number.MAX_SAFE_INTEGER) {
+                      return entryIdx < targetIdx;
+                    }
+                    return v.shiftDate < shiftReportTarget.shiftDate;
+                  })
+                  .sort((a, b) => {
+                    const idxA = segOrder.get(a[0]) ?? -1;
+                    const idxB = segOrder.get(b[0]) ?? -1;
+                    if (idxA !== idxB) return idxB - idxA;
+                    return (b[1].updatedAt || 0) - (a[1].updatedAt || 0);
+                  });
                 if (filledEntries.length === 0) return null;
                 const latest = filledEntries[0][1];
                 const latestShortDate = latest.shiftDate.split("-").reverse().slice(0, 2).join("/");
@@ -8119,13 +8097,13 @@ export default function DowntimeTracker({
                   shiftReportActivities.length > 0
                     ? shiftReportActivities
                     : [
-                        {
-                          id: "act-0",
-                          kategori: shiftReportKat || "D",
-                          detail: shiftReportDetail,
-                          startHm: formatEpochToWibHm(segStartMs),
-                        },
-                      ];
+                      {
+                        id: "act-0",
+                        kategori: shiftReportKat || "D",
+                        detail: shiftReportDetail,
+                        startHm: formatEpochToWibHm(segStartMs),
+                      },
+                    ];
 
                 // Hitung preview rentang & durasi real setiap kegiatan agar totalnya selalu 100% pas
                 const resolvedStarts = list.map((a, idx) =>

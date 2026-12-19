@@ -1104,9 +1104,21 @@ function HistoryDetailContent() {
                 dtEvents.forEach((ev: any, idx: number) => {
                   const rawTime = ev.waktu || ev.timestamp || mp.tanggal_jam || mp.created_at;
                   const evDurSec = Number(ev.durasiDetik || mp.total_downtime_detik || 0);
+                  let effectiveStartMs = typeof ev.startTime === "number" && ev.startTime > 0 ? ev.startTime : 0;
+                  // Jika draft auto-block sudah di-split melewati cut-off 07:10, gunakan tanggal_jam segmen terbaru
+                  if (ev.isAutoBlocked && ev.isDraft && mp.tanggal_jam) {
+                    const hdrTs = Date.parse(
+                      /[Z+\-]\d{2}:?\d{2}$/.test(String(mp.tanggal_jam))
+                        ? String(mp.tanggal_jam)
+                        : `${String(mp.tanggal_jam).replace(" ", "T")}+07:00`
+                    );
+                    if (Number.isFinite(hdrTs) && hdrTs > effectiveStartMs) {
+                      effectiveStartMs = hdrTs;
+                    }
+                  }
                   const timeStr =
-                    typeof ev.startTime === "number" && ev.startTime > 0
-                      ? formatTimeRange(ev.startTime, evDurSec)
+                    effectiveStartMs > 0
+                      ? formatTimeRange(effectiveStartMs, evDurSec)
                       : formatWibTime(rawTime);
                   const pjName = cleanPenanggungJawab(ev.dikerjakanOleh || mp.pic || mp.operators?.nama_operator);
                   const isUnfilled = Boolean(ev.isUnfilledShift) || pjName.toLowerCase().includes("belum lapor");

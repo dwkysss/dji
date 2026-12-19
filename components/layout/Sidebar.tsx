@@ -328,6 +328,12 @@ export default function Sidebar() {
           icon: FileSpreadsheet,
           roles: ["admin", "manager", "inspeksi", "mending", "kepala_shift"],
         },
+        {
+          name: "Kinerja Tim Greige",
+          href: "/greige-performance",
+          icon: Trophy,
+          roles: ["admin", "manager", "kepala_shift", "inspeksi", "mending"],
+        },
       ],
     },
     {
