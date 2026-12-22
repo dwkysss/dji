@@ -29,6 +29,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
@@ -40,6 +41,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import com.getcapacitor.BridgeWebViewClient;
 
 public class MainActivity extends BridgeActivity {
 
@@ -53,6 +55,8 @@ public class MainActivity extends BridgeActivity {
     private boolean isRequestingSystemPermission = false;
     private long lastPermissionRequestTime = 0;
     private boolean isAppInterfaceConfigured = false;
+    private boolean isRecoveringRenderer = false;
+    private static long lastRendererRecoveryMs = 0L;
     private boolean isSupervisorExiting = false;
     private boolean isActivityInForeground = false;
     private ConnectivityManager.NetworkCallback activeNetworkCallback = null;
@@ -883,6 +887,46 @@ public class MainActivity extends BridgeActivity {
                                 super.onPermissionRequest(request);
                             }
                         });
+                    }
+                });
+
+                // Lindungi proses renderer WebView agar tidak mudah dibunuh Android LMK saat tablet menyala 24 jam
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                }
+
+                // Auto-recovery jika proses renderer WebView tetap crash / OOM (menghilangkan layar "This page couldn't load")
+                getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+                    @Override
+                    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        if (isRecoveringRenderer) {
+                            return true;
+                        }
+                        isRecoveringRenderer = true;
+                        long now = System.currentTimeMillis();
+                        long delayMs = (now - lastRendererRecoveryMs) < 5000L ? 1500L : 200L;
+                        lastRendererRecoveryMs = now;
+
+                        runOnUiThread(() -> {
+                            try {
+                                if (view != null) {
+                                    ViewGroup parent = (ViewGroup) view.getParent();
+                                    if (parent != null) {
+                                        parent.removeView(view);
+                                    }
+                                    view.destroy();
+                                }
+                            } catch (Exception ignored) {}
+
+                            autoRetryHandler.postDelayed(() -> {
+                                try {
+                                    if (!isFinishing() && !isDestroyed()) {
+                                        recreate();
+                                    }
+                                } catch (Exception ignored) {}
+                            }, delayMs);
+                        });
+                        return true;
                     }
                 });
 

@@ -29,14 +29,14 @@ export async function GET() {
   }
 
   const versionInfo: AppVersionResponse = {
-    latestVersionName: "1.1.4",
-    latestVersionCode: 6,
+    latestVersionName: "1.1.5",
+    latestVersionCode: 7,
     apkUrl: "/downloads/dji-app.apk",
     apkSize: apkSizeStr,
     releaseNotes: [
+      "Proteksi anti-crash WebView (auto-recovery otomatis jika RAM tablet penuh sehingga tidak lagi muncul layar 'This page couldn't load')",
+      "Peningkatan prioritas memori renderer & largeHeap untuk pemakaian tablet Kiosk 24 jam nonstop",
       "Kunci aplikasi (Kiosk) otomatis lepas saat internet/Wi-Fi terputus dan aktif kembali saat internet tersambung",
-      "Real-time sync otomatis ke Google Sheets untuk Laporan Harian Inspect/Mending & Laporan Potong Kain",
-      "Mode Pilih Fleksibel pada modal temuan QC, Mending, dan Final Inspection serta input masalah per shift saat Serah Terima",
       "Perbaikan popup izin kamera native Android pada fitur Scan QR"
     ],
     mandatory: false,

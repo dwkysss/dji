@@ -35,39 +35,37 @@ export interface MachineEspMapping {
 }
 
 // Pemetaan Standar Mesin ke Target Host ESP32 & Channel Pin
+// Hanya mesin yang benar-benar sudah terpasang ESP32 yang diberi IP default.
+// Mesin lain (R2, R1C, R2C, dll.) tidak boleh otomatis nyambung ke IP milik R1.
 export const DEFAULT_MACHINE_ESP_MAP: Record<string, MachineEspMapping> = {
   "R1": { host: "192.168.1.171", channel: "M1" },
   "R11": { host: "192.168.1.171", channel: "M2" },
   "R12": { host: "192.168.1.171", channel: "M3" },
-  "R2": { host: "192.168.1.171", channel: "M1" },
-  "R1C": { host: "192.168.1.171", channel: "M2" },
-  "R2C": { host: "192.168.1.171", channel: "M3" },
-  "R3B": { host: "192.168.1.171", channel: "M1" },
-  "T1C": { host: "192.168.1.171", channel: "M1" },
-  "T2A": { host: "192.168.1.171", channel: "M2" },
-  "R16": { host: "192.168.1.171", channel: "M3" },
 };
 
 export const MACHINE_ESP32_MAP = DEFAULT_MACHINE_ESP_MAP;
 
 export function getEsp32ConfigForMachine(machineCode?: string, customMap?: Record<string, MachineEspMapping>) {
   const map = customMap || DEFAULT_MACHINE_ESP_MAP;
-  const fallbackHost = map["R1"]?.host || Object.values(map)[0]?.host || DEFAULT_HOSTNAME;
-  if (!machineCode) {
-    const peers = Object.entries(map)
-      .filter(([_, cfg]) => cfg.host === fallbackHost)
-      .map(([mCode, cfg]) => ({ machineCode: mCode, channel: cfg.channel }));
-    return { host: fallbackHost, channel: "M1" as MachineChannel, peers };
+  if (!machineCode || !machineCode.trim()) {
+    return { host: "", channel: "M1" as MachineChannel, configured: false, peers: [] as Array<{ machineCode: string; channel: MachineChannel }> };
   }
   const normalized = machineCode.trim().toUpperCase();
-  const config = map[normalized] || { host: fallbackHost, channel: "M1" as MachineChannel };
-  
+  const config = map[normalized];
+  const host = (config?.host || "").trim();
+
+  if (!config || !host) {
+    return { host: "", channel: "M1" as MachineChannel, configured: false, peers: [] as Array<{ machineCode: string; channel: MachineChannel }> };
+  }
+
   const peers = Object.entries(map)
-    .filter(([_, cfg]) => cfg.host === config.host)
+    .filter(([_, cfg]) => (cfg?.host || "").trim() === host)
     .map(([mCode, cfg]) => ({ machineCode: mCode, channel: cfg.channel }));
 
   return {
-    ...config,
+    host,
+    channel: config.channel,
+    configured: true,
     peers,
   };
 }
@@ -142,7 +140,7 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
     isMachineRouteRef.current = isMachineRoute;
   }, [isMachineRoute]);
 
-  const [targetHost, setTargetHostState] = useState<string>(DEFAULT_HOSTNAME);
+  const [targetHost, setTargetHostState] = useState<string>("");
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("terputus");
   const [isSimulationMode, setIsSimulationMode] = useState<boolean>(false);
   const [wsUrl, setWsUrl] = useState<string>("");
@@ -208,12 +206,16 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
     });
   }, [addLog]);
 
-  // Save hostname to localStorage
+  // Save hostname to localStorage (kosongkan jika mesin belum dipetakan)
   const setTargetHost = useCallback((host: string) => {
-    const cleaned = host.trim() || DEFAULT_HOSTNAME;
+    const cleaned = host.trim();
     setTargetHostState(cleaned);
     if (typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY, cleaned);
+      if (cleaned) {
+        localStorage.setItem(STORAGE_KEY, cleaned);
+      } else {
+        localStorage.removeItem(STORAGE_KEY);
+      }
     }
   }, []);
 
@@ -222,14 +224,6 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
     setMachineMapping(newMap);
     if (typeof window !== "undefined") {
       localStorage.setItem(MAP_STORAGE_KEY, JSON.stringify(newMap));
-    }
-    // Otomatis sinkronkan targetHost utama ke host mesin pertama / R1
-    const primaryHost = newMap["R1"]?.host || Object.values(newMap)[0]?.host;
-    if (primaryHost) {
-      setTargetHostState(primaryHost);
-      if (typeof window !== "undefined") {
-        localStorage.setItem(STORAGE_KEY, primaryHost);
-      }
     }
     addLog("INFO", "Menyimpan pemetaan mesin ke database...", "SYSTEM");
     try {
@@ -496,13 +490,16 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
   // Connect WebSocket function
   const connect = useCallback(
     (customHost?: string, isAutoRetry: boolean = false) => {
-      let host = customHost;
-      if (!host && typeof window !== "undefined") {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (stored) host = stored;
+      const host = (customHost !== undefined ? customHost : targetHost).trim();
+      if (!host) {
+        if (socketRef.current) {
+          socketRef.current.close();
+          socketRef.current = null;
+        }
+        setConnectionStatus("terputus");
+        return;
       }
-      host = (host || targetHost).trim() || DEFAULT_HOSTNAME;
-      if (customHost && customHost !== targetHost) {
+      if (customHost && host !== targetHost) {
         setTargetHost(host);
       }
 
@@ -647,15 +644,9 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(interval);
   }, [connectionStatus, targetHost, pollHttpFallback, isMachineRoute]);
 
-  // Load Hostname, Machine Map on mount (tanpa auto-connect global)
+  // Load Machine Map on mount (tanpa memaksa targetHost dari localStorage agar tidak nyasar ke IP mesin lain)
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const cleanStored = stored === "192.168.0.171" ? "192.168.1.171" : stored;
-        if (cleanStored !== stored) localStorage.setItem(STORAGE_KEY, cleanStored);
-        setTargetHostState(cleanStored);
-      }
       const storedMap = localStorage.getItem(MAP_STORAGE_KEY);
       if (storedMap) {
         try {
@@ -698,15 +689,8 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
             dbChanged = true;
           }
           setMachineMapping(dbData);
-          if (typeof window !== "undefined" && dbChanged) {
+          if (typeof window !== "undefined") {
             localStorage.setItem(MAP_STORAGE_KEY, JSON.stringify(dbData));
-          }
-          const primaryHost = dbData["R1"]?.host || Object.values(dbData)[0]?.host;
-          if (primaryHost) {
-            setTargetHostState(primaryHost);
-            if (typeof window !== "undefined") {
-              localStorage.setItem(STORAGE_KEY, primaryHost);
-            }
           }
         }
       })
@@ -724,14 +708,14 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Hubungkan ke ESP32 hanya jika berada di halaman mesin (/input, /edit)
+  // Hubungkan ke ESP32 hanya jika berada di halaman mesin (/input, /edit) DAN targetHost sudah diset oleh mesin terpetakan
   useEffect(() => {
-    if (isMachineRoute) {
+    if (isMachineRoute && targetHost.trim()) {
       if (!isManualDisconnectRef.current && (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN)) {
         connect(targetHost);
       }
     } else {
-      // Putuskan koneksi saat berpindah ke halaman non-mesin (login, qc, mending, rekap, dll)
+      // Putuskan koneksi saat berpindah ke halaman non-mesin atau mesin tanpa ESP32
       if (socketRef.current) {
         socketRef.current.close();
         socketRef.current = null;
@@ -744,13 +728,14 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isMachineRoute, targetHost, connect]);
 
-  // Saat tablet dibuka kembali dari mode standby (layar nyala), sambungkan kembali jika di halaman mesin
+  // Saat tablet dibuka kembali dari mode standby (layar nyala), sambungkan kembali jika di halaman mesin dengan ESP32
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (
         typeof document !== "undefined" &&
         document.visibilityState === "visible" &&
         isMachineRoute &&
+        targetHost.trim() &&
         !isManualDisconnectRef.current &&
         (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN)
       ) {

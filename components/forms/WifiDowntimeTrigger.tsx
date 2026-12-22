@@ -54,6 +54,7 @@ export default function WifiDowntimeTrigger({
     connectionStatus,
     targetHost,
     connect,
+    disconnect,
     statusM1,
     isTimerM1Running,
     elapsedM1,
@@ -92,12 +93,19 @@ export default function WifiDowntimeTrigger({
     return getEsp32ConfigForMachine(selectedMachineCode, machineMapping);
   }, [selectedMachineCode, machineMapping]);
 
-  // Otomatis ganti koneksi host ESP jika berbeda dari targetHost saat ini
+  // Otomatis ganti koneksi host ESP sesuai pemetaan mesin aktif.
+  // Jika mesin belum punya pemetaan ESP32 (misal R2 belum dipasang), putuskan koneksi agar tidak nyambung ke IP milik R1!
   useEffect(() => {
-    if (currentConfig.host && currentConfig.host !== targetHost && connectionStatus !== "menghubungkan") {
+    if (!currentConfig.configured || !currentConfig.host) {
+      if (connectionStatus !== "terputus") {
+        disconnect();
+      }
+      return;
+    }
+    if (currentConfig.host !== targetHost && connectionStatus !== "menghubungkan") {
       connect(currentConfig.host);
     }
-  }, [currentConfig.host, targetHost, connect, connectionStatus]);
+  }, [currentConfig.configured, currentConfig.host, targetHost, connect, disconnect, connectionStatus]);
 
   // Sakelar Mesin Terkunci Otomatis Sesuai Nomor Mesin di Header
   const selectedMachine: MachineChannel = currentConfig.channel || machineId || initialMachineId || "M1";
@@ -136,8 +144,9 @@ export default function WifiDowntimeTrigger({
     return false;
   };
 
-  // Listen to Wi-Fi signals for the currently selected machine
+  // Listen to Wi-Fi signals ONLY if the currently selected machine has an ESP32 configured
   useEffect(() => {
+    if (!currentConfig.configured || !currentConfig.host) return;
     const unregister = registerSignalListener((machine, signal, source, duration) => {
       if (machine === selectedMachine) {
         if (signal === "START" && onStartTimer) {
@@ -151,15 +160,15 @@ export default function WifiDowntimeTrigger({
     return () => {
       unregister();
     };
-  }, [registerSignalListener, selectedMachine, onStartTimer, onStopTimer]);
+  }, [currentConfig.configured, currentConfig.host, registerSignalListener, selectedMachine, onStartTimer, onStopTimer]);
 
   // Sinkronisasi status fisik sensor dengan timer form:
-  // Jika ESP32 sudah mendeteksi status "NYALA" (Mesin Berhenti / Downtime Aktif) tapi timer form belum running, nyalakan otomatis!
+  // Hanya berlaku jika mesin ini memang terpetakan ke ESP32!
   useEffect(() => {
-    if (connectionStatus === "terhubung" && currentStatus === "NYALA" && !isTimerRunning && onStartTimer) {
+    if (currentConfig.configured && currentConfig.host && connectionStatus === "terhubung" && currentStatus === "NYALA" && !isTimerRunning && onStartTimer) {
       onStartTimer({ source: "ESP32 Sensor Otomatis", duration: currentElapsed });
     }
-  }, [connectionStatus, currentStatus, isTimerRunning, onStartTimer, currentElapsed]);
+  }, [currentConfig.configured, currentConfig.host, connectionStatus, currentStatus, isTimerRunning, onStartTimer, currentElapsed]);
 
   return (
     <div className={`w-full rounded-2xl p-2 xl:p-2.5 flex flex-col gap-1.5 xl:gap-2 overflow-hidden transition-all duration-300 ${

@@ -6,6 +6,9 @@ export interface PackingShippingMeta {
   noSuratJalan?: string | null;
   catatanPengiriman?: string | null;
   shippedAt?: string | null;
+  startMuat?: string | null;
+  finishMuat?: string | null;
+  elapsedSecondsMuat?: number | null;
 }
 
 const SHIPPING_MARKER_REGEX = /\s*\[\[SHIPPING:(\{[\s\S]*?\})\]\]/;
@@ -53,6 +56,12 @@ export function parsePackingShippingMeta(row: {
       noSuratJalan: row?.no_surat_jalan || parsedMeta.noSuratJalan || null,
       catatanPengiriman: row?.catatan_pengiriman || parsedMeta.catatanPengiriman || null,
       shippedAt: parsedMeta.shippedAt || null,
+      startMuat: parsedMeta.startMuat || null,
+      finishMuat: parsedMeta.finishMuat || null,
+      elapsedSecondsMuat:
+        parsedMeta.elapsedSecondsMuat !== undefined && parsedMeta.elapsedSecondsMuat !== null
+          ? Number(parsedMeta.elapsedSecondsMuat)
+          : null,
     },
   };
 }
@@ -65,7 +74,7 @@ export function buildKeteranganWithShippingMeta(
   if (!meta || !meta.tanggalPengiriman) {
     return base || null;
   }
-  const compactMeta: Record<string, string> = {
+  const compactMeta: Record<string, string | number> = {
     tanggalPengiriman: meta.tanggalPengiriman,
   };
   if (meta.petugasInspeksi) compactMeta.petugasInspeksi = meta.petugasInspeksi;
@@ -73,6 +82,15 @@ export function buildKeteranganWithShippingMeta(
   if (meta.noSuratJalan) compactMeta.noSuratJalan = meta.noSuratJalan;
   if (meta.catatanPengiriman) compactMeta.catatanPengiriman = meta.catatanPengiriman;
   if (meta.shippedAt) compactMeta.shippedAt = meta.shippedAt;
+  if (meta.startMuat) compactMeta.startMuat = meta.startMuat;
+  if (meta.finishMuat) compactMeta.finishMuat = meta.finishMuat;
+  if (
+    meta.elapsedSecondsMuat !== undefined &&
+    meta.elapsedSecondsMuat !== null &&
+    Number(meta.elapsedSecondsMuat) > 0
+  ) {
+    compactMeta.elapsedSecondsMuat = Math.floor(Number(meta.elapsedSecondsMuat));
+  }
 
   const marker = `[[SHIPPING:${JSON.stringify(compactMeta)}]]`;
   return base ? `${base} ${marker}` : marker;

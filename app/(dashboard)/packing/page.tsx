@@ -40,6 +40,7 @@ import {
   RefreshCw,
   QrCode,
   Truck,
+  Plus,
 } from "lucide-react";
 import { REGISTERED_MACHINES } from "@/lib/constants";
 import { getShiftDate, getJakartaDateTimeString } from "@/lib/shift-utils";
@@ -67,8 +68,9 @@ interface PersistedPackingDraft {
   accumulatedSec: number;
   startTime: string;
   finishTime: string;
-  petugas1: string;
-  petugas2: string;
+  petugasList?: string[];
+  petugas1?: string;
+  petugas2?: string;
   keterangan: string;
   selectedIds: number[];
 }
@@ -171,9 +173,10 @@ export default function PackingPage() {
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
 
   // ==================== PETUGAS & CATATAN ====================
-  const [petugas1, setPetugas1] = useState<string>("");
-  const [petugas2, setPetugas2] = useState<string>("");
+  const [petugasList, setPetugasList] = useState<string[]>([]);
+  const [customPetugasInput, setCustomPetugasInput] = useState<string>("");
   const [keterangan, setKeterangan] = useState<string>("");
+  const hasInitializedPetugasRef = useRef(false);
 
   // ==================== SELEKSI POTONGAN & SCAN BARCODE ====================
   const [selectedQueueIds, setSelectedQueueIds] = useState<Set<number>>(new Set());
@@ -216,8 +219,22 @@ export default function PackingPage() {
         setTimerRunning(running);
         setStartTime(parsed.startTime || "");
         setFinishTime(parsed.finishTime || "");
-        if (parsed.petugas1) setPetugas1(parsed.petugas1);
-        if (parsed.petugas2) setPetugas2(parsed.petugas2);
+        if (Array.isArray(parsed.petugasList) && parsed.petugasList.length > 0) {
+          hasInitializedPetugasRef.current = true;
+          setPetugasList(
+            Array.from(
+              new Set(parsed.petugasList.map((n) => String(n || "").trim()).filter(Boolean))
+            )
+          );
+        } else {
+          const legacyList = [parsed.petugas1, parsed.petugas2]
+            .map((n) => String(n || "").trim())
+            .filter(Boolean);
+          if (legacyList.length > 0) {
+            hasInitializedPetugasRef.current = true;
+            setPetugasList(Array.from(new Set(legacyList)));
+          }
+        }
         if (parsed.keterangan) setKeterangan(parsed.keterangan);
         if (Array.isArray(parsed.selectedIds)) {
           setSelectedQueueIds(new Set(parsed.selectedIds.map(Number).filter((n) => !Number.isNaN(n))));
@@ -243,8 +260,7 @@ export default function PackingPage() {
         accumulatedSec,
         startTime,
         finishTime,
-        petugas1,
-        petugas2,
+        petugasList,
         keterangan,
         selectedIds: Array.from(selectedQueueIds),
       };
@@ -256,8 +272,7 @@ export default function PackingPage() {
     accumulatedSec,
     startTime,
     finishTime,
-    petugas1,
-    petugas2,
+    petugasList,
     keterangan,
     selectedQueueIds,
   ]);
@@ -339,17 +354,19 @@ export default function PackingPage() {
     };
   }, [fetchQueue, fetchReadyToShipCount]);
 
-  // Default Petugas 1 dari user login bila belum ada di draft
+  // Default Petugas Packing dari user login bila belum ada di draft
   useEffect(() => {
-    if (user?.fullName && !petugas1) {
+    if (hasInitializedPetugasRef.current) return;
+    if (user?.fullName && petugasList.length === 0) {
       const match = QC_INSPECTOR_NAMES.find(
         (name) => name.toLowerCase() === user.fullName.toLowerCase()
       );
       if (match) {
-        setPetugas1(match);
+        hasInitializedPetugasRef.current = true;
+        setPetugasList([match]);
       }
     }
-  }, [user, petugas1]);
+  }, [user, petugasList.length]);
 
   // Muat riwayat saat tab dibuka atau filter berubah
   useEffect(() => {
@@ -358,12 +375,27 @@ export default function PackingPage() {
     }
   }, [activeTab, fetchHistory]);
 
-  // Cegah Petugas 2 sama dengan Petugas 1
-  const handleChangePetugas1 = (val: string) => {
-    setPetugas1(val);
-    if (val && val === petugas2) {
-      setPetugas2("");
-    }
+  const handleTogglePetugasPacking = (name: string) => {
+    hasInitializedPetugasRef.current = true;
+    setPetugasList((prev) =>
+      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]
+    );
+  };
+
+  const handleAddCustomPetugas = () => {
+    const clean = customPetugasInput.trim();
+    if (!clean) return;
+    hasInitializedPetugasRef.current = true;
+    const matchedStd = QC_INSPECTOR_NAMES.find(
+      (n) => n.toLowerCase() === clean.toLowerCase()
+    );
+    const finalName = matchedStd || clean;
+    setPetugasList((prev) =>
+      prev.some((p) => p.toLowerCase() === finalName.toLowerCase())
+        ? prev
+        : [...prev, finalName]
+    );
+    setCustomPetugasInput("");
   };
 
   // ==================== KONTROL STOPWATCH ====================
@@ -406,7 +438,18 @@ export default function PackingPage() {
   };
 
   // ==================== SELEKSI POTONGAN & BARCODE SCAN ====================
+  const autoStartTimerIfStandby = () => {
+    if (!timerRunning && elapsedSeconds === 0 && !startTime) {
+      const nowMs = Date.now();
+      setStartTime(getCurrentWibHHMM());
+      setFinishTime("");
+      setStartedAtMs(nowMs);
+      setTimerRunning(true);
+    }
+  };
+
   const handleToggleCard = (id: number) => {
+    const isAdding = !selectedQueueIds.has(id);
     setSelectedQueueIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -416,6 +459,9 @@ export default function PackingPage() {
       }
       return next;
     });
+    if (isAdding) {
+      autoStartTimerIfStandby();
+    }
   };
 
   const handleSelectByScannedQr = (parsed: ParsedDjiQr): QrScanFeedback => {
@@ -469,6 +515,7 @@ export default function PackingPage() {
       next.add(targetItem.id);
       return next;
     });
+    autoStartTimerIfStandby();
 
     // Pastikan kartu terlihat bila sedang ada filter aktif
     if (filterMesin && filterMesin !== targetItem.nomor_mc) {
@@ -509,6 +556,9 @@ export default function PackingPage() {
       }
       return next;
     });
+    if (!allSelected && itemsToSelect.length > 0) {
+      autoStartTimerIfStandby();
+    }
   };
 
   // Hitung durasi efektif (pakai stopwatch jika > 0, fallback selisih jam mulai–selesai manual)
@@ -523,8 +573,8 @@ export default function PackingPage() {
       showToast("error", "Pilih minimal satu kotak potongan kain yang telah di-pack!");
       return;
     }
-    if (!petugas1) {
-      showToast("error", "Pilih nama Petugas Packing Utama terlebih dahulu!");
+    if (petugasList.length === 0) {
+      showToast("error", "Pilih minimal 1 nama Petugas Packing terlebih dahulu!");
       return;
     }
 
@@ -566,8 +616,9 @@ export default function PackingPage() {
       const res = await saveBatchPackingSession({
         selected_items: selectedItemsList,
         tanggal_packing: operationalDateStr,
-        petugas_packing: petugas1,
-        petugas_packing_2: petugas2 && petugas2 !== petugas1 ? petugas2 : undefined,
+        petugas_packing: petugasList[0],
+        petugas_packing_2:
+          petugasList.length > 1 ? petugasList.slice(1).join(", ") : undefined,
         start_packing: startStr,
         finish_packing: finishStr,
         elapsed_seconds: finalElapsed,
@@ -775,9 +826,12 @@ export default function PackingPage() {
     });
   };
 
-  const secondaryInspectors = useMemo(
-    () => QC_INSPECTOR_NAMES.filter((name) => name !== petugas1),
-    [petugas1]
+  const customSelectedPetugas = useMemo(
+    () =>
+      petugasList.filter(
+        (name) => !QC_INSPECTOR_NAMES.some((std) => std.toLowerCase() === name.toLowerCase())
+      ),
+    [petugasList]
   );
 
   return (
@@ -812,31 +866,31 @@ export default function PackingPage() {
         <div className="absolute top-0 left-6 right-6 h-[3px] bg-gradient-to-r from-sky-400 via-[#0070bc] to-indigo-500 rounded-full opacity-80" />
 
         {/* Header Section */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
-          <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-[#0070bc] via-sky-600 to-blue-700 text-white flex items-center justify-center shadow-lg shadow-[#0070bc]/25 shrink-0 ring-4 ring-sky-50 transition-transform duration-300 hover:scale-105">
-              <Package className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.2]" />
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 lg:w-12 lg:h-12 rounded-2xl bg-gradient-to-br from-[#0070bc] via-sky-600 to-blue-700 text-white flex items-center justify-center shadow-lg shadow-[#0070bc]/25 shrink-0 ring-4 ring-sky-50 transition-transform duration-300 hover:scale-105">
+              <Package className="w-5 h-5 sm:w-5 sm:h-5 lg:w-6 lg:h-6 stroke-[2.2]" />
             </div>
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-lg sm:text-2xl font-black text-slate-800 tracking-tight">
+                <h1 className="text-lg sm:text-xl lg:text-2xl font-black text-slate-800 tracking-tight">
                   Pengerjaan &amp; Tracking Packing
                 </h1>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-sky-50 text-[#0070bc] border border-sky-200/80 uppercase tracking-wide">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-50 text-[#0070bc] border border-sky-200/80 uppercase tracking-wide">
                   Sesi Keseluruhan
                 </span>
               </div>
-              <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-0.5">
+              <p className="text-xs sm:text-[13px] lg:text-sm font-semibold text-slate-500 mt-0.5">
                 Jalankan stopwatch saat pengerjaan packing, lalu klik kotak potongan kain yang selesai dikerjakan.
               </p>
             </div>
           </div>
 
           {/* Tab Buttons + Shortcut Siap Kirim */}
-          <div className="flex flex-wrap items-center gap-2.5 self-stretch md:self-auto">
+          <div className="flex items-center justify-between sm:justify-start lg:justify-end gap-2 flex-wrap self-stretch lg:self-auto">
             <Link
               href="/packing/shipping"
-              className="px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-700 text-xs font-black transition-all flex items-center gap-2 whitespace-nowrap shadow-2xs"
+              className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-700 text-xs font-black transition-all flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
             >
               <Truck className="w-3.5 h-3.5" />
               <span>Siap Kirim &amp; Pengiriman</span>
@@ -851,11 +905,11 @@ export default function PackingPage() {
               </span>
             </Link>
 
-            <div className="flex items-center gap-1.5 bg-slate-100/80 p-1.5 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 bg-slate-100/80 p-1 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
               <button
                 type="button"
                 onClick={() => setActiveTab("queue")}
-                className={`px-3.5 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   activeTab === "queue"
                     ? "bg-white text-slate-800 shadow-xs"
                     : "text-slate-500 hover:text-slate-800"
@@ -871,7 +925,7 @@ export default function PackingPage() {
               <button
                 type="button"
                 onClick={() => setActiveTab("history")}
-                className={`px-3.5 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   activeTab === "history"
                     ? "bg-white text-slate-800 shadow-xs"
                     : "text-slate-500 hover:text-slate-800"
@@ -886,149 +940,216 @@ export default function PackingPage() {
 
         {/* Content Section inside Unified Card based on Active Tab */}
         {activeTab === "queue" && (
-          <div className="pt-5">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-              {/* Kolom Stopwatch Realtime (5 Kolom) */}
-              <div className="lg:col-span-5 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 rounded-2xl p-5 text-white shadow-lg border border-slate-800/80 flex flex-col justify-between relative overflow-hidden">
+          <div className="pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 lg:gap-6 items-stretch">
+              {/* Kolom Stopwatch Realtime (5 Kolom — side-by-side mulai ukuran tablet) */}
+              <div className="sm:col-span-5 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 rounded-2xl p-4 lg:p-5 text-white shadow-lg border border-slate-800/80 flex flex-col justify-between relative overflow-hidden">
                 <div className="absolute -top-10 -right-10 w-32 h-32 bg-sky-500/10 rounded-full blur-2xl pointer-events-none" />
 
-                <div className="flex items-center justify-between mb-2 relative z-10">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-sky-400" />
-                    <span className="text-[11px] font-black uppercase tracking-widest text-slate-300">
-                      Stopwatch Realtime
+                <div className="flex items-center justify-between gap-1.5 mb-2 relative z-10">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Clock className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-sky-400 shrink-0" />
+                    <span className="text-[10px] lg:text-[11px] font-black uppercase tracking-wider lg:tracking-widest text-slate-300 whitespace-nowrap">
+                      Stopwatch<span className="hidden md:inline"> Realtime</span>
                     </span>
                   </div>
                   {timerRunning ? (
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 animate-pulse flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full text-[9.5px] lg:text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 animate-pulse flex items-center gap-1 shrink-0">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
                       Berjalan
                     </span>
                   ) : elapsedSeconds > 0 ? (
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                    <span className="px-2 py-0.5 rounded-full text-[9.5px] lg:text-[10px] font-black bg-sky-500/20 text-sky-300 border border-sky-500/30 shrink-0">
                       Dijeda
                     </span>
                   ) : (
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-800 text-slate-400 border border-slate-700">
+                    <span className="px-2 py-0.5 rounded-full text-[9.5px] lg:text-[10px] font-black bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
                       Standby
                     </span>
                   )}
                 </div>
 
-                <div className="text-4xl sm:text-5xl font-black font-mono tracking-wider text-sky-300 py-2 text-center drop-shadow-[0_0_15px_rgba(56,189,248,0.3)] relative z-10 tabular-nums">
+                <div className="text-4xl sm:text-[26px] md:text-4xl lg:text-5xl font-black font-mono tracking-wider text-sky-300 py-2 text-center drop-shadow-[0_0_15px_rgba(56,189,248,0.3)] relative z-10 tabular-nums">
                   {formatDuration(elapsedSeconds)}
                 </div>
 
                 {/* Kontrol Stopwatch */}
-                <div className="flex items-center justify-center gap-2 pt-3 border-t border-slate-800/80 mt-2 relative z-10">
+                <div className="flex flex-wrap items-center justify-center gap-1.5 lg:gap-2 pt-3 border-t border-slate-800/80 mt-2 relative z-10">
                   {!timerRunning ? (
                     <button
                       type="button"
                       onClick={handleStartTimer}
-                      className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 active:scale-95 text-slate-950 font-black text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-md shadow-emerald-500/20"
+                      className="flex-1 md:flex-none justify-center px-3 lg:px-5 py-2 lg:py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 active:scale-95 text-slate-950 font-black text-[11px] lg:text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-md shadow-emerald-500/20 whitespace-nowrap"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      {elapsedSeconds > 0 ? "Lanjutkan" : "Mulai Stopwatch"}
+                      <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                      <span>
+                        {elapsedSeconds > 0 ? "Lanjut" : "Mulai"}
+                        <span className="hidden md:inline">
+                          {elapsedSeconds > 0 ? "kan" : " Stopwatch"}
+                        </span>
+                      </span>
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={handlePauseTimer}
-                      className="px-5 py-2.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 font-black text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                      className="flex-1 md:flex-none justify-center px-3 lg:px-5 py-2 lg:py-2.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 font-black text-[11px] lg:text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
                     >
-                      <Pause className="w-3.5 h-3.5 fill-current" />
-                      Jeda (Pause)
+                      <Pause className="w-3.5 h-3.5 fill-current shrink-0" />
+                      <span>
+                        Jeda<span className="hidden md:inline"> (Pause)</span>
+                      </span>
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={handleRequestResetTimer}
-                    className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer border border-slate-700"
+                    className="px-2.5 lg:px-4 py-2 lg:py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px] lg:text-xs flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer border border-slate-700 shrink-0"
                     title="Reset Timer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Reset</span>
                   </button>
                 </div>
               </div>
 
-              {/* Kolom Form Waktu & Petugas (7 Kolom) */}
-              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-[#0070bc]" />
-                    <span>Waktu Mulai (WIB)</span>
+              {/* Kolom Form Waktu & Petugas (7 Kolom — side-by-side mulai ukuran tablet) */}
+              <div className="sm:col-span-7 grid grid-cols-2 gap-3 lg:gap-4 content-between">
+                <div className="space-y-1">
+                  <label className="text-[10px] lg:text-[11px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1 whitespace-nowrap">
+                    <Clock className="w-3.5 h-3.5 text-[#0070bc] shrink-0" />
+                    <span>
+                      <span className="hidden md:inline">Waktu </span>Mulai (WIB)
+                    </span>
                   </label>
                   <input
                     type="time"
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
-                    className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-bold text-slate-800 shadow-xs w-full"
+                    className="h-10 lg:h-11 px-2.5 lg:px-3 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-bold text-slate-800 shadow-xs w-full"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-[#0070bc]" />
-                    <span>Waktu Selesai (WIB)</span>
+                <div className="space-y-1">
+                  <label className="text-[10px] lg:text-[11px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1 whitespace-nowrap">
+                    <Clock className="w-3.5 h-3.5 text-[#0070bc] shrink-0" />
+                    <span>
+                      <span className="hidden md:inline">Waktu </span>Selesai (WIB)
+                    </span>
                   </label>
                   <input
                     type="time"
                     value={finishTime}
                     onChange={(e) => setFinishTime(e.target.value)}
-                    className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-bold text-slate-800 shadow-xs w-full"
+                    className="h-10 lg:h-11 px-2.5 lg:px-3 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-bold text-slate-800 shadow-xs w-full"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-[#0070bc]" />
-                    <span>Petugas Packing 1</span>
-                    <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={petugas1}
-                      onChange={(e) => handleChangePetugas1(e.target.value)}
-                      className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-bold text-slate-800 shadow-xs w-full cursor-pointer appearance-none"
-                    >
-                      <option value="">-- Pilih Petugas --</option>
-                      {QC_INSPECTOR_NAMES.map((name) => (
-                        <option key={name} value={name}>
-                          {name}
-                        </option>
+                <div className="col-span-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-[10.5px] lg:text-[11px] font-extrabold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-[#0070bc]" />
+                      <span>Petugas Packing</span>
+                      <span className="text-rose-500">*</span>
+                      <span className="text-[10px] text-slate-400 font-normal lowercase hidden md:inline">
+                        (wajib • bisa pilih lebih dari 1)
+                      </span>
+                    </label>
+
+                    <div className="flex items-center gap-2">
+                      {petugasList.length > 0 && (
+                        <>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-50 text-[#0070bc] border border-sky-200">
+                            {petugasList.length} Dipilih
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              hasInitializedPetugasRef.current = true;
+                              setPetugasList([]);
+                            }}
+                            className="text-[11px] font-bold text-rose-500 hover:text-rose-600 cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-2 lg:p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                    <div className="grid grid-cols-3 lg:flex lg:flex-wrap items-center gap-1.5 lg:gap-2">
+                      {QC_INSPECTOR_NAMES.map((name) => {
+                        const isChecked = petugasList.includes(name);
+                        return (
+                          <button
+                            key={name}
+                            type="button"
+                            onClick={() => handleTogglePetugasPacking(name)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center lg:justify-start gap-1.5 cursor-pointer border ${
+                              isChecked
+                                ? "bg-[#0070bc] text-white border-[#0070bc] shadow-xs"
+                                : "bg-white text-slate-700 border-slate-200 hover:border-sky-300 hover:bg-sky-50/60"
+                            }`}
+                          >
+                            <span
+                              className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                                isChecked
+                                  ? "bg-white/20 border-white/60 text-white"
+                                  : "border-slate-300 bg-slate-50"
+                              }`}
+                            >
+                              {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                            </span>
+                            <span className="truncate">{name}</span>
+                          </button>
+                        );
+                      })}
+
+                      {customSelectedPetugas.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => handleTogglePetugasPacking(name)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center lg:justify-start gap-1.5 cursor-pointer border bg-[#0070bc] text-white border-[#0070bc] shadow-xs"
+                          title="Klik untuk hapus"
+                        >
+                          <span className="truncate">{name}</span>
+                          <X className="w-3 h-3 shrink-0" />
+                        </button>
                       ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/70">
+                      <input
+                        type="text"
+                        value={customPetugasInput}
+                        onChange={(e) => setCustomPetugasInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddCustomPetugas();
+                          }
+                        }}
+                        placeholder="Tambah nama petugas lain (opsional)..."
+                        className="h-8 lg:h-9 px-2.5 lg:px-3 rounded-lg border border-slate-200 bg-white focus:border-[#0070bc] focus:ring-2 focus:ring-sky-500/10 outline-none text-xs font-semibold text-slate-800 flex-1 min-w-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomPetugas}
+                        disabled={!customPetugasInput.trim()}
+                        className="h-8 lg:h-9 px-2.5 lg:px-3 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Tambah</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Petugas 2 (Helper)</span>
-                    <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={petugas2}
-                      onChange={(e) => setPetugas2(e.target.value)}
-                      className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-bold text-slate-800 shadow-xs w-full cursor-pointer appearance-none"
-                    >
-                      <option value="">-- Pilih Petugas (Opsional) --</option>
-                      {secondaryInspectors.map((name) => (
-                        <option key={name} value={name}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
-                  </div>
-                </div>
-
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                <div className="col-span-2 space-y-1">
+                  <label className="text-[10.5px] lg:text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
                     <FileText className="w-3.5 h-3.5 text-slate-400" />
                     <span>Catatan / Keterangan Packing</span>
                     <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
@@ -1038,7 +1159,7 @@ export default function PackingPage() {
                     value={keterangan}
                     onChange={(e) => setKeterangan(e.target.value)}
                     placeholder="Contoh: Polybag tebal, label barcode lengkap, dll..."
-                    className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-medium text-slate-800 shadow-xs w-full"
+                    className="h-10 lg:h-11 px-3 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 focus:bg-white bg-slate-50/70 outline-none transition-all text-xs font-medium text-slate-800 shadow-xs w-full"
                   />
                 </div>
               </div>
@@ -1789,16 +1910,14 @@ export default function PackingPage() {
               </div>
 
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-1.5">
-                <div className="text-xs flex items-center justify-between">
-                  <span className="text-slate-500 font-bold">Petugas 1 (Utama):</span>
-                  <span className="font-black text-slate-800">{petugas1}</span>
+                <div className="text-xs flex items-start justify-between gap-3">
+                  <span className="text-slate-500 font-bold shrink-0">
+                    Petugas Packing ({petugasList.length}):
+                  </span>
+                  <span className="font-black text-slate-800 text-right">
+                    {petugasList.join(", ")}
+                  </span>
                 </div>
-                {petugas2 && (
-                  <div className="text-xs flex items-center justify-between">
-                    <span className="text-slate-500 font-bold">Petugas 2 (Helper):</span>
-                    <span className="font-black text-slate-800">{petugas2}</span>
-                  </div>
-                )}
                 {keterangan && (
                   <div className="text-xs flex items-center justify-between border-t border-slate-200 pt-1.5">
                     <span className="text-slate-500 font-bold">Catatan:</span>

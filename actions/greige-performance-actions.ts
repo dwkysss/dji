@@ -464,7 +464,7 @@ export async function getGreigePerformanceReport(params?: {
           totals.packing.durationSec += durSec;
         }
 
-        const names = splitWorkerNames([row.petugas_packing, row.petugas_packing_2]);
+        const names = splitWorkerNames([row.petugas_packing, row.petugas_packing_2], true);
         for (const workerName of names) {
           const w = getOrCreateWorker(workerName);
           w.packing.batches += 1;
@@ -513,6 +513,11 @@ export async function getGreigePerformanceReport(params?: {
         const sjKey = `${shipping.tanggalPengiriman}__${shipping.noSuratJalan || "NO_SJ"}__${
           shipping.shippedAt ? shipping.shippedAt.slice(0, 16) : row.id
         }`;
+        const muatDurSec = resolveBatchDurationSec({
+          elapsedSeconds: shipping.elapsedSecondsMuat,
+          startTime: shipping.startMuat,
+          finishTime: shipping.finishMuat,
+        });
 
         totals.muat.batches += 1;
         totals.muat.panels += panels;
@@ -520,6 +525,7 @@ export async function getGreigePerformanceReport(params?: {
         if (!muatSjSeenGlobal.has(sjKey)) {
           muatSjSeenGlobal.add(sjKey);
           totals.muat.sessions += 1;
+          totals.muat.durationSec += muatDurSec;
         }
 
         const names = splitWorkerNames([shipping.petugasInspeksi], true);
@@ -536,6 +542,7 @@ export async function getGreigePerformanceReport(params?: {
           if (!seenSet.has(sjKey)) {
             seenSet.add(sjKey);
             w.muat.sessions += 1;
+            w.muat.durationSec += muatDurSec;
           }
 
           activities.push({
@@ -545,9 +552,9 @@ export async function getGreigePerformanceReport(params?: {
             workerName,
             coWorkers: names.filter((n) => n !== workerName),
             tanggal: shipping.tanggalPengiriman,
-            startTime: "",
-            finishTime: "",
-            durationSec: 0,
+            startTime: shipping.startMuat || "",
+            finishTime: shipping.finishMuat || "",
+            durationSec: muatDurSec,
             nomorMc: row.nomor_mc || "-",
             designId: row.design_id || "-",
             potonganKe: Number(row.potongan_ke) || 0,
@@ -574,7 +581,8 @@ export async function getGreigePerformanceReport(params?: {
           w.inspek.durationSec +
           w.mending.durationSec +
           w.final.durationSec +
-          w.packing.durationSec;
+          w.packing.durationSec +
+          w.muat.durationSec;
         w.totalBeratKg =
           w.inspek.beratKg +
           w.final.beratKg +

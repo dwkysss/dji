@@ -39,9 +39,13 @@ import {
   List,
   Scale,
   RotateCcw,
+  Plus,
+  Clock,
+  Play,
+  Pause,
 } from "lucide-react";
 import { REGISTERED_MACHINES } from "@/lib/constants";
-import { getShiftDate } from "@/lib/shift-utils";
+import { getShiftDate, getJakartaDateTimeString } from "@/lib/shift-utils";
 import QrScannerModal, {
   ParsedDjiQr,
   QrScanFeedback,
@@ -59,6 +63,49 @@ const QC_INSPECTOR_NAMES = [
   "Atin",
 ];
 
+const SHIPPING_TIMER_STORAGE_KEY = "dji_shipping_muat_timer_v1";
+
+interface PersistedMuatTimerDraft {
+  running: boolean;
+  startedAtMs: number | null;
+  accumulatedSec: number;
+  startTime: string;
+  finishTime: string;
+}
+
+const formatDuration = (totalSeconds: number) => {
+  const safe = Math.max(0, Math.floor(totalSeconds || 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+};
+
+const formatHumanDuration = (totalSeconds: number) => {
+  const safe = Math.max(0, Math.floor(totalSeconds || 0));
+  if (safe < 60) return `${safe} dtk`;
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}d` : `${mins} mnt`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}j ${remMins}m` : `${hrs} jam`;
+};
+
+const getCurrentWibHHMM = () => {
+  return getJakartaDateTimeString(new Date()).slice(11, 16);
+};
+
+const computeSecondsFromHHMM = (startStr: string, finishStr: string): number => {
+  if (!startStr || !finishStr) return 0;
+  const [sh, sm] = startStr.split(":").map(Number);
+  const [fh, fm] = finishStr.split(":").map(Number);
+  if ([sh, sm, fh, fm].some((n) => Number.isNaN(n))) return 0;
+  let diffMin = fh * 60 + fm - (sh * 60 + sm);
+  if (diffMin < 0) diffMin += 24 * 60;
+  return Math.max(0, diffMin * 60);
+};
+
 interface ShippingBatchGroup {
   groupKey: string;
   tanggal_pengiriman: string;
@@ -67,6 +114,9 @@ interface ShippingBatchGroup {
   petugas_pengiriman: string;
   catatan_pengiriman: string;
   shipped_at: string;
+  start_muat?: string | null;
+  finish_muat?: string | null;
+  elapsed_seconds_muat?: number | null;
   items: PackingBatchRecord[];
   machines: string[];
   totalBeratKg: number;
@@ -93,9 +143,20 @@ export default function PackingShippingPage() {
   const [shippingDate, setShippingDate] = useState<string>(() => getShiftDate(new Date()));
   const [noSuratJalan, setNoSuratJalan] = useState("");
   const [petugasInspeksiList, setPetugasInspeksiList] = useState<string[]>([]);
+  const [customPetugasAngkutInput, setCustomPetugasAngkutInput] = useState("");
   const [petugasPengiriman, setPetugasPengiriman] = useState("");
   const [catatanPengiriman, setCatatanPengiriman] = useState("");
+  const [showOptionalShippingFields, setShowOptionalShippingFields] = useState(false);
   const [isSubmittingShipping, setIsSubmittingShipping] = useState(false);
+
+  // Stopwatch Muat Barang (otomatis jalan saat pilih / scan potongan)
+  const [muatStartTime, setMuatStartTime] = useState<string>("");
+  const [muatFinishTime, setMuatFinishTime] = useState<string>("");
+  const [muatTimerRunning, setMuatTimerRunning] = useState(false);
+  const [muatStartedAtMs, setMuatStartedAtMs] = useState<number | null>(null);
+  const [muatAccumulatedSec, setMuatAccumulatedSec] = useState<number>(0);
+  const [muatElapsedSeconds, setMuatElapsedSeconds] = useState<number>(0);
+  const hasHydratedTimerRef = useRef(false);
 
   // Scan Barcode / QR
   const [usbScanInput, setUsbScanInput] = useState("");
@@ -154,6 +215,110 @@ export default function PackingShippingPage() {
     };
   }, [fetchRecords]);
 
+  // Pulihkan stopwatch muat barang dari localStorage
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(SHIPPING_TIMER_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedMuatTimerDraft>;
+        const acc = Math.max(0, Number(parsed.accumulatedSec) || 0);
+        const running = Boolean(parsed.running && parsed.startedAtMs);
+        const startMs = running ? Number(parsed.startedAtMs) : null;
+        setMuatAccumulatedSec(acc);
+        setMuatStartedAtMs(startMs);
+        setMuatTimerRunning(running);
+        setMuatStartTime(parsed.startTime || "");
+        setMuatFinishTime(parsed.finishTime || "");
+        if (running && startMs) {
+          setMuatElapsedSeconds(acc + Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+        } else {
+          setMuatElapsedSeconds(acc);
+        }
+      }
+    } catch {}
+    hasHydratedTimerRef.current = true;
+  }, []);
+
+  // Simpan stopwatch muat barang ke localStorage
+  useEffect(() => {
+    if (!hasHydratedTimerRef.current) return;
+    try {
+      const draft: PersistedMuatTimerDraft = {
+        running: muatTimerRunning,
+        startedAtMs: muatStartedAtMs,
+        accumulatedSec: muatAccumulatedSec,
+        startTime: muatStartTime,
+        finishTime: muatFinishTime,
+      };
+      localStorage.setItem(SHIPPING_TIMER_STORAGE_KEY, JSON.stringify(draft));
+    } catch {}
+  }, [muatTimerRunning, muatStartedAtMs, muatAccumulatedSec, muatStartTime, muatFinishTime]);
+
+  // Tick stopwatch berbasis timestamp (kebal pindah tab / layar mati)
+  useEffect(() => {
+    if (!muatTimerRunning || !muatStartedAtMs) return;
+    const syncElapsed = () => {
+      const liveSec =
+        muatAccumulatedSec + Math.max(0, Math.floor((Date.now() - muatStartedAtMs) / 1000));
+      setMuatElapsedSeconds(liveSec);
+    };
+    syncElapsed();
+    const interval = setInterval(syncElapsed, 1000);
+    const handleResume = () => {
+      if (document.visibilityState === "visible") syncElapsed();
+    };
+    window.addEventListener("focus", syncElapsed);
+    document.addEventListener("visibilitychange", handleResume);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", syncElapsed);
+      document.removeEventListener("visibilitychange", handleResume);
+    };
+  }, [muatTimerRunning, muatStartedAtMs, muatAccumulatedSec]);
+
+  const handleStartMuatTimer = () => {
+    const nowMs = Date.now();
+    if (!muatStartTime) {
+      setMuatStartTime(getCurrentWibHHMM());
+    }
+    setMuatFinishTime("");
+    setMuatStartedAtMs(nowMs);
+    setMuatTimerRunning(true);
+  };
+
+  const handlePauseMuatTimer = () => {
+    if (muatTimerRunning && muatStartedAtMs) {
+      const currentTotal =
+        muatAccumulatedSec + Math.max(0, Math.floor((Date.now() - muatStartedAtMs) / 1000));
+      setMuatAccumulatedSec(currentTotal);
+      setMuatElapsedSeconds(currentTotal);
+    }
+    setMuatStartedAtMs(null);
+    setMuatTimerRunning(false);
+  };
+
+  const handleResetMuatTimer = () => {
+    setMuatTimerRunning(false);
+    setMuatStartedAtMs(null);
+    setMuatAccumulatedSec(0);
+    setMuatElapsedSeconds(0);
+    setMuatStartTime("");
+    setMuatFinishTime("");
+    try {
+      localStorage.removeItem(SHIPPING_TIMER_STORAGE_KEY);
+    } catch {}
+  };
+
+  const autoStartMuatTimerIfStandby = () => {
+    if (!muatTimerRunning && muatElapsedSeconds === 0 && !muatStartTime) {
+      const nowMs = Date.now();
+      setMuatStartTime(getCurrentWibHHMM());
+      setMuatFinishTime("");
+      setMuatStartedAtMs(nowMs);
+      setMuatTimerRunning(true);
+    }
+  };
+
   const hasInitializedInspectorRef = useRef(false);
 
   // Default Petugas Inspek jika nama user login cocok dengan daftar petugas
@@ -176,6 +341,30 @@ export default function PackingShippingPage() {
       prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]
     );
   };
+
+  const handleAddCustomPetugasAngkut = () => {
+    const clean = customPetugasAngkutInput.trim();
+    if (!clean) return;
+    hasInitializedInspectorRef.current = true;
+    const matchedStd = QC_INSPECTOR_NAMES.find(
+      (n) => n.toLowerCase() === clean.toLowerCase()
+    );
+    const finalName = matchedStd || clean;
+    setPetugasInspeksiList((prev) =>
+      prev.some((p) => p.toLowerCase() === finalName.toLowerCase())
+        ? prev
+        : [...prev, finalName]
+    );
+    setCustomPetugasAngkutInput("");
+  };
+
+  const customPetugasAngkutSelected = useMemo(
+    () =>
+      petugasInspeksiList.filter(
+        (name) => !QC_INSPECTOR_NAMES.some((std) => std.toLowerCase() === name.toLowerCase())
+      ),
+    [petugasInspeksiList]
+  );
 
   // Pemisahan Siap Kirim vs Sudah Dikirim
   const readyToShipAll = useMemo(
@@ -279,6 +468,9 @@ export default function PackingShippingPage() {
           petugas_pengiriman: pet,
           catatan_pengiriman: cat,
           shipped_at: rec.shipped_at || rec.created_at || "",
+          start_muat: rec.start_muat || null,
+          finish_muat: rec.finish_muat || null,
+          elapsed_seconds_muat: rec.elapsed_seconds_muat ?? null,
           items: [rec],
           machines: [rec.nomor_mc],
           totalBeratKg: Number(rec.berat_kain || 0),
@@ -351,12 +543,16 @@ export default function PackingShippingPage() {
 
   // ==================== HANDLERS ====================
   const handleToggleItem = (id: string) => {
+    const isAdding = !selectedIds.has(id);
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    if (isAdding) {
+      autoStartMuatTimerIfStandby();
+    }
   };
 
   const handleSelectAll = (itemsToSelect: PackingBatchRecord[]) => {
@@ -371,6 +567,9 @@ export default function PackingShippingPage() {
       }
       return next;
     });
+    if (!allSelected) {
+      autoStartMuatTimerIfStandby();
+    }
   };
 
   const handleSelectByScannedQr = (parsed: ParsedDjiQr): QrScanFeedback => {
@@ -450,6 +649,7 @@ export default function PackingShippingPage() {
       next.add(targetItem.id);
       return next;
     });
+    autoStartMuatTimerIfStandby();
 
     if (activeTab !== "ready") {
       setActiveTab("ready");
@@ -505,12 +705,21 @@ export default function PackingShippingPage() {
       return;
     }
     if (petugasInspeksiList.length === 0) {
-      showToast("error", "Pilih minimal 1 nama Petugas Inspek terlebih dahulu.");
+      showToast("error", "Pilih minimal 1 nama Petugas Angkut / Muat Barang terlebih dahulu.");
       return;
     }
 
     setIsSubmittingShipping(true);
     try {
+      const finalElapsedSec =
+        muatTimerRunning && muatStartedAtMs
+          ? muatAccumulatedSec + Math.max(0, Math.floor((Date.now() - muatStartedAtMs) / 1000))
+          : muatElapsedSeconds;
+      const startStr = muatStartTime || getCurrentWibHHMM();
+      const finishStr = muatFinishTime || getCurrentWibHHMM();
+      const effectiveElapsed =
+        finalElapsedSec > 0 ? finalElapsedSec : computeSecondsFromHHMM(startStr, finishStr);
+
       const ids = Array.from(selectedIds);
       const res = await markPackingBatchesShipped({
         ids,
@@ -519,12 +728,16 @@ export default function PackingShippingPage() {
         petugasPengiriman: petugasPengiriman || undefined,
         noSuratJalan: noSuratJalan || undefined,
         catatanPengiriman: catatanPengiriman || undefined,
+        startMuat: startStr,
+        finishMuat: finishStr,
+        elapsedSecondsMuat: effectiveElapsed,
       });
 
       if (res.success) {
         setSelectedIds(new Set());
         setNoSuratJalan("");
         setCatatanPengiriman("");
+        handleResetMuatTimer();
         await fetchRecords();
         showToast(
           "success",
@@ -916,87 +1129,217 @@ export default function PackingShippingPage() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 pt-4 items-end">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Tanggal Pengiriman</span>
-                  <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="date"
-                  value={shippingDate}
-                  onChange={(e) => setShippingDate(e.target.value)}
-                  className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 bg-slate-50/70 focus:bg-white outline-none transition-all text-xs font-bold text-slate-800 w-full"
-                />
+            {/* Stopwatch Muat Barang Realtime */}
+            <div className="mt-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 text-white border border-slate-800/80 space-y-3">
+              {/* Baris Atas: Judul + Status di kiri, Angka Stopwatch di kanan */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-300 shrink-0">
+                    <Clock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10.5px] font-black uppercase tracking-wider text-slate-300 leading-tight">
+                      Stopwatch Muat Barang
+                    </div>
+                    <div className="mt-1">
+                      {muatTimerRunning ? (
+                        <span className="px-2 py-0.5 rounded-full text-[9.5px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 animate-pulse inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                          Berjalan
+                        </span>
+                      ) : muatElapsedSeconds > 0 ? (
+                        <span className="px-2 py-0.5 rounded-full text-[9.5px] font-black bg-sky-500/20 text-sky-300 border border-sky-500/30 inline-flex items-center">
+                          Dijeda
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[9.5px] font-black bg-slate-800 text-slate-400 border border-slate-700 inline-flex items-center">
+                          Auto saat pilih / scan
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-2xl sm:text-3xl font-black font-mono tracking-wider text-sky-300 tabular-nums leading-none shrink-0">
+                  {formatDuration(muatElapsedSeconds)}
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                  <Tag className="w-3.5 h-3.5 text-[#0070bc]" />
-                  <span>No. Surat Jalan</span>
-                  <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
-                </label>
-                <input
-                  type="text"
-                  value={noSuratJalan}
-                  onChange={(e) => setNoSuratJalan(e.target.value)}
-                  placeholder="Contoh: SJ-2026-001"
-                  className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 bg-slate-50/70 focus:bg-white outline-none transition-all text-xs font-bold text-slate-800 w-full"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                  <Truck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Petugas / Ekspedisi</span>
-                  <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
-                </label>
-                <input
-                  type="text"
-                  value={petugasPengiriman}
-                  onChange={(e) => setPetugasPengiriman(e.target.value)}
-                  placeholder="Nama supir / ekspedisi..."
-                  className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 bg-slate-50/70 focus:bg-white outline-none transition-all text-xs font-bold text-slate-800 w-full"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Catatan Kirim</span>
-                  <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
-                </label>
+              {/* Baris Bawah: Kontrol tombol di kiri, Input Mulai & Selesai sejajar di kanan */}
+              <div className="pt-3 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                 <div className="flex items-center gap-2">
+                  {!muatTimerRunning ? (
+                    <button
+                      type="button"
+                      onClick={handleStartMuatTimer}
+                      className="flex-1 sm:flex-none justify-center h-9 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer transition-all"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>{muatElapsedSeconds > 0 ? "Lanjutkan" : "Mulai"}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handlePauseMuatTimer}
+                      className="flex-1 sm:flex-none justify-center h-9 px-4 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 font-black text-xs flex items-center gap-1.5 cursor-pointer transition-all"
+                    >
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                      <span>Jeda</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleResetMuatTimer}
+                    className="h-9 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                    title="Reset Stopwatch Muat"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:w-64 lg:w-72 shrink-0">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Mulai (WIB)
+                    </label>
+                    <input
+                      type="time"
+                      value={muatStartTime}
+                      onChange={(e) => setMuatStartTime(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-slate-700 bg-slate-900/90 text-white text-xs font-bold w-full outline-none focus:border-sky-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Selesai (WIB)
+                    </label>
+                    <input
+                      type="time"
+                      value={muatFinishTime}
+                      onChange={(e) => setMuatFinishTime(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-slate-700 bg-slate-900/90 text-white text-xs font-bold w-full outline-none focus:border-sky-400"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3.5 pt-4">
+              {/* Baris Utama: Tanggal Pengiriman + Toggle Opsional + Tombol Kirim */}
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div className="space-y-1.5 sm:w-56 shrink-0">
+                  <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Tanggal Pengiriman</span>
+                    <span className="text-rose-500">*</span>
+                  </label>
                   <input
-                    type="text"
-                    value={catatanPengiriman}
-                    onChange={(e) => setCatatanPengiriman(e.target.value)}
-                    placeholder="Catatan pengiriman..."
-                    className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 bg-slate-50/70 focus:bg-white outline-none transition-all text-xs font-medium text-slate-800 w-full"
+                    type="date"
+                    value={shippingDate}
+                    onChange={(e) => setShippingDate(e.target.value)}
+                    className="h-11 px-3.5 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 bg-slate-50/70 focus:bg-white outline-none transition-all text-xs font-bold text-slate-800 w-full"
                   />
+                </div>
+
+                <div className="flex items-center gap-2 flex-1 sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalShippingFields((prev) => !prev)}
+                    className={`h-11 px-3.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all flex-1 sm:flex-none ${
+                      showOptionalShippingFields ||
+                      noSuratJalan.trim() ||
+                      petugasPengiriman.trim() ||
+                      catatanPengiriman.trim()
+                        ? "border-sky-300 bg-sky-50/70 text-[#0070bc]"
+                        : "border-slate-200 bg-slate-50/70 hover:bg-slate-100/80 text-slate-600"
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>Info Tambahan</span>
+                    {(noSuratJalan.trim() || petugasPengiriman.trim() || catatanPengiriman.trim()) && (
+                      <span className="w-2 h-2 rounded-full bg-[#0070bc]" />
+                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                        showOptionalShippingFields ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleConfirmShipping}
                     disabled={isSubmittingShipping || selectedIds.size === 0}
-                    className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black shadow-md shadow-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition-all"
+                    className="h-11 px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black shadow-md shadow-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition-all"
                   >
                     {isSubmittingShipping ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
                       <Send className="w-4 h-4" />
                     )}
-                    <span className="hidden xl:inline">Kirim ({selectedIds.size})</span>
+                    <span>Kirim ({selectedIds.size})</span>
                   </button>
                 </div>
               </div>
 
-              {/* Multi-pilih Petugas Inspek */}
-              <div className="sm:col-span-2 lg:col-span-4 space-y-2 pt-1">
+              {/* Field Opsional (Tersembunyi secara default) */}
+              {showOptionalShippingFields && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/60 animate-fadeIn">
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-[#0070bc]" />
+                      <span>No. Surat Jalan</span>
+                      <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={noSuratJalan}
+                      onChange={(e) => setNoSuratJalan(e.target.value)}
+                      placeholder="Contoh: SJ-2026-001"
+                      className="h-10 px-3 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 bg-white outline-none transition-all text-xs font-bold text-slate-800 w-full"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Supir / Ekspedisi</span>
+                      <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={petugasPengiriman}
+                      onChange={(e) => setPetugasPengiriman(e.target.value)}
+                      placeholder="Nama supir / ekspedisi..."
+                      className="h-10 px-3 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 bg-white outline-none transition-all text-xs font-bold text-slate-800 w-full"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Catatan Kirim</span>
+                      <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={catatanPengiriman}
+                      onChange={(e) => setCatatanPengiriman(e.target.value)}
+                      placeholder="Catatan pengiriman..."
+                      className="h-10 px-3 rounded-xl border border-slate-200 hover:border-slate-300 focus:border-[#0070bc] focus:ring-4 focus:ring-sky-500/10 bg-white outline-none transition-all text-xs font-medium text-slate-800 w-full"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Multi-pilih Petugas Angkut / Muat Barang */}
+              <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5 text-[#0070bc]" />
-                    <span>Petugas Inspek</span>
+                    <span>Petugas Angkut / Muat Barang</span>
                     <span className="text-rose-500">*</span>
                     <span className="text-[10px] text-slate-400 font-normal lowercase">
                       (wajib • bisa pilih lebih dari 1)
@@ -1024,33 +1367,73 @@ export default function PackingShippingPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70">
-                  {QC_INSPECTOR_NAMES.map((name) => {
-                    const isChecked = petugasInspeksiList.includes(name);
-                    return (
+                <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <div className="grid grid-cols-3 lg:flex lg:flex-wrap items-center gap-1.5 lg:gap-2">
+                    {QC_INSPECTOR_NAMES.map((name) => {
+                      const isChecked = petugasInspeksiList.includes(name);
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => handleTogglePetugasInspeksi(name)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center lg:justify-start gap-1.5 cursor-pointer border ${
+                            isChecked
+                              ? "bg-[#0070bc] text-white border-[#0070bc] shadow-xs"
+                              : "bg-white text-slate-700 border-slate-200 hover:border-sky-300 hover:bg-sky-50/60"
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                              isChecked
+                                ? "bg-white/20 border-white/60 text-white"
+                                : "border-slate-300 bg-slate-50"
+                            }`}
+                          >
+                            {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          </span>
+                          <span className="truncate">{name}</span>
+                        </button>
+                      );
+                    })}
+
+                    {customPetugasAngkutSelected.map((name) => (
                       <button
                         key={name}
                         type="button"
                         onClick={() => handleTogglePetugasInspeksi(name)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center gap-1.5 cursor-pointer border ${
-                          isChecked
-                            ? "bg-[#0070bc] text-white border-[#0070bc] shadow-xs"
-                            : "bg-white text-slate-700 border-slate-200 hover:border-sky-300 hover:bg-sky-50/60"
-                        }`}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center lg:justify-start gap-1.5 cursor-pointer border bg-[#0070bc] text-white border-[#0070bc] shadow-xs"
+                        title="Klik untuk hapus"
                       >
-                        <span
-                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
-                            isChecked
-                              ? "bg-white/20 border-white/60 text-white"
-                              : "border-slate-300 bg-slate-50"
-                          }`}
-                        >
-                          {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                        </span>
-                        <span>{name}</span>
+                        <span className="truncate">{name}</span>
+                        <X className="w-3 h-3 shrink-0" />
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1 border-t border-slate-200/70">
+                    <input
+                      type="text"
+                      value={customPetugasAngkutInput}
+                      onChange={(e) => setCustomPetugasAngkutInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddCustomPetugasAngkut();
+                        }
+                      }}
+                      placeholder="Tambah nama petugas angkut lain (opsional)..."
+                      className="h-9 px-3 rounded-lg border border-slate-200 bg-white focus:border-[#0070bc] focus:ring-2 focus:ring-sky-500/10 outline-none text-xs font-semibold text-slate-800 flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomPetugasAngkut}
+                      disabled={!customPetugasAngkutInput.trim()}
+                      className="h-9 px-3 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1387,6 +1770,9 @@ export default function PackingShippingPage() {
                           </span>
                           <div className="text-[10px] text-slate-400 mt-1">
                             Pack: {record.tanggal_packing}
+                            {record.elapsed_seconds_muat && record.elapsed_seconds_muat > 0
+                              ? ` • Muat: ${formatHumanDuration(record.elapsed_seconds_muat)}`
+                              : ""}
                           </div>
                         </td>
                         <td className="py-3 px-3.5">
@@ -1396,7 +1782,7 @@ export default function PackingShippingPage() {
                           <div className="text-[10.5px] text-slate-500 space-x-1">
                             {record.petugas_inspeksi && (
                               <span className="px-1.5 py-0.5 rounded bg-sky-50 text-[#0070bc] font-bold">
-                                Inspek: {record.petugas_inspeksi}
+                                Angkut: {record.petugas_inspeksi}
                               </span>
                             )}
                             <span>{record.petugas_pengiriman || "-"}</span>
@@ -1500,6 +1886,15 @@ export default function PackingShippingPage() {
                             <span className="px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-black">
                               {group.items.length} Potongan
                             </span>
+                            {group.elapsed_seconds_muat && group.elapsed_seconds_muat > 0 && (
+                              <span className="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-black inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {formatHumanDuration(group.elapsed_seconds_muat)}
+                                {group.start_muat && group.finish_muat
+                                  ? ` (${group.start_muat}–${group.finish_muat})`
+                                  : ""}
+                              </span>
+                            )}
                             {group.machines.map((mc) => (
                               <span
                                 key={mc}
@@ -1513,7 +1908,7 @@ export default function PackingShippingPage() {
                           <div className="flex items-center gap-2 flex-wrap text-xs font-semibold text-slate-600">
                             {group.petugas_inspeksi && (
                               <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-[#0070bc] font-extrabold text-[11px]">
-                                Inspek: {group.petugas_inspeksi}
+                                Angkut: {group.petugas_inspeksi}
                               </span>
                             )}
                             <span className="inline-flex items-center gap-1">

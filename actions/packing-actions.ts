@@ -61,6 +61,9 @@ export interface PackingBatchRecord {
   no_surat_jalan?: string | null;
   catatan_pengiriman?: string | null;
   shipped_at?: string | null;
+  start_muat?: string | null;
+  finish_muat?: string | null;
+  elapsed_seconds_muat?: number | null;
   clean_keterangan_packing?: string | null;
   // Diperkaya dari final_inspection_batches & production_headers
   total_panel?: number;
@@ -457,6 +460,9 @@ export async function getPackingHistory(filters?: {
         no_surat_jalan: shipping.noSuratJalan,
         catatan_pengiriman: shipping.catatanPengiriman,
         shipped_at: shipping.shippedAt || null,
+        start_muat: shipping.startMuat || null,
+        finish_muat: shipping.finishMuat || null,
+        elapsed_seconds_muat: shipping.elapsedSecondsMuat ?? null,
         total_panel: f ? Number(f.total_panel || 0) : undefined,
         final_grade_a: f ? Number(f.final_grade_a || 0) : undefined,
         final_grade_b: f ? Number(f.final_grade_b || 0) : undefined,
@@ -576,6 +582,9 @@ export async function markPackingBatchesShipped(params: {
   petugasPengiriman?: string;
   noSuratJalan?: string;
   catatanPengiriman?: string;
+  startMuat?: string;
+  finishMuat?: string;
+  elapsedSecondsMuat?: number;
 }): Promise<{ success: boolean; updatedCount?: number; error?: string }> {
   try {
     if (!params.ids || params.ids.length === 0) {
@@ -586,7 +595,7 @@ export async function markPackingBatchesShipped(params: {
       return { success: false, error: "Format tanggal pengiriman tidak valid." };
     }
     if (!String(params.petugasInspeksi || "").trim()) {
-      return { success: false, error: "Pilih minimal satu Petugas Inspek terlebih dahulu." };
+      return { success: false, error: "Pilih minimal satu Petugas Angkut / Muat Barang terlebih dahulu." };
     }
 
     const supabase = await createClient();
@@ -614,6 +623,12 @@ export async function markPackingBatchesShipped(params: {
         noSuratJalan: params.noSuratJalan?.trim() || null,
         catatanPengiriman: params.catatanPengiriman?.trim() || null,
         shippedAt,
+        startMuat: params.startMuat?.trim() || null,
+        finishMuat: params.finishMuat?.trim() || null,
+        elapsedSecondsMuat:
+          params.elapsedSecondsMuat !== undefined && params.elapsedSecondsMuat > 0
+            ? Math.floor(params.elapsedSecondsMuat)
+            : null,
       });
 
       const { error: updErr } = await supabase
@@ -642,6 +657,7 @@ export async function markPackingBatchesShipped(params: {
             machine: row.nomor_mc,
             potonganKe: row.potongan_ke,
             pcsIndex: row.pcs_index || 1,
+            safeMode: false,
           })
         )
       );
@@ -704,6 +720,7 @@ export async function unmarkPackingBatchesShipped(ids: string[]): Promise<{
             machine: row.nomor_mc,
             potonganKe: row.potongan_ke,
             pcsIndex: row.pcs_index || 1,
+            safeMode: false,
           })
         )
       );
