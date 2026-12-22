@@ -606,12 +606,13 @@ export async function submitContinuousReport(inputData: ContinuousFormInput) {
         tanggalPotong: validated.tanggalPotong!,
       });
     }
+    const isTricoteMc = String(validated.nomorMc || "").trim().toUpperCase().startsWith("T");
     const rawFinishMeter = parseOptionalMeter(validated.meterAkhir);
-    // Jika mesin non-T2A dan meterAkhir adalah 0, ini adalah pelaporan titik cacat tanpa finish meter
-    const finishMeterNum = (validated.nomorMc !== "T2A" && rawFinishMeter === 0) ? null : rawFinishMeter;
+    // Jika mesin non-Tricote dan meterAkhir adalah 0, ini adalah pelaporan titik cacat tanpa finish meter
+    const finishMeterNum = (!isTricoteMc && rawFinishMeter === 0) ? null : rawFinishMeter;
     const startMeterInput = parseOptionalMeter(validated.meterAwal);
     const autoMeterStart =
-      validated.nomorMc === "T2A"
+      isTricoteMc
         ? startMeterInput
         : (finishMeterNum !== null
             ? await resolveAutomaticMeterStart({
@@ -625,11 +626,11 @@ export async function submitContinuousReport(inputData: ContinuousFormInput) {
 
     const totalProduksiMeter =
       finishMeterNum !== null && effectiveMeterStart !== null
-        ? (validated.nomorMc === "T2A" ? effectiveMeterStart - finishMeterNum : finishMeterNum - effectiveMeterStart)
+        ? (isTricoteMc ? effectiveMeterStart - finishMeterNum : finishMeterNum - effectiveMeterStart)
         : null;
 
     if (finishMeterNum !== null && effectiveMeterStart !== null) {
-      if (validated.nomorMc === "T2A") {
+      if (isTricoteMc) {
         if (finishMeterNum > effectiveMeterStart) {
           throw new Error(`Finish Meter (${finishMeterNum}m) tidak boleh lebih besar dari Target (${effectiveMeterStart}m).`);
         }

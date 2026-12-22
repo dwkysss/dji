@@ -484,6 +484,130 @@ async function executeDailyMachineReport(rawArgs: Record<string, unknown>) {
 }
 
 // ============================================================================
+/**
+ * Fast parallel chunked fetch specifically for monthly reports:
+ * splits the month into 6-day windows fetched concurrently with minimal columns
+ * (avoids 10+ sequential 1000-row round-trips and drops unused joins/columns).
+ */
+async function fetchMonthlyHeadersFast(params: {
+  startDate: string;
+  endDate: string;
+  machine?: string;
+  includeOperatorsAndGroups: boolean;
+}) {
+  const supabase = getMcpReadOnlySupabase();
+  const queryStart = addDaysYmd(params.startDate, -1);
+  const queryEnd = addDaysYmd(params.endDate, 1);
+
+  const selectCols = params.includeOperatorsAndGroups
+    ? `
+      id,
+      tgl,
+      tanggal_jam,
+      group_id,
+      design_id,
+      panel_no,
+      pcs,
+      nomor_mc,
+      total_produksi_meter,
+      total_downtime_detik,
+      created_by_name,
+      pic,
+      operators (nama_operator, shift),
+      groups (nama_grup),
+      production_details (
+        jml_hasil_produksi,
+        indikator_stop,
+        kategori_masalah,
+        detail_masalah,
+        keterangan_cacat,
+        meter_kain,
+        is_deleted
+      )
+    `
+    : `
+      id,
+      tgl,
+      tanggal_jam,
+      design_id,
+      panel_no,
+      pcs,
+      nomor_mc,
+      total_produksi_meter,
+      total_downtime_detik,
+      production_details (
+        jml_hasil_produksi,
+        indikator_stop,
+        kategori_masalah,
+        detail_masalah,
+        keterangan_cacat,
+        meter_kain,
+        is_deleted
+      )
+    `;
+
+  // Split date range into 6-day slices to run in parallel
+  const slices: Array<{ from: string; to: string }> = [];
+  let cursor = queryStart;
+  while (cursor <= queryEnd) {
+    const sliceEnd = addDaysYmd(cursor, 5);
+    slices.push({
+      from: cursor,
+      to: sliceEnd < queryEnd ? sliceEnd : queryEnd,
+    });
+    cursor = addDaysYmd(cursor, 6);
+  }
+
+  const fetchSlice = async (slice: { from: string; to: string }) => {
+    const pageSize = 1000;
+    let rows: any[] = [];
+    let offset = 0;
+    while (rows.length < 4000) {
+      let q = supabase
+        .from("production_headers")
+        .select(selectCols)
+        .gte("tgl", slice.from)
+        .lte("tgl", slice.to)
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+
+      if (params.machine) {
+        q = q.ilike("nomor_mc", params.machine.trim());
+      }
+
+      const { data, error } = await q;
+      if (error) {
+        throw new Error(`Database query failed: ${error.message}`);
+      }
+      if (!data || data.length === 0) break;
+      rows = rows.concat(data);
+      if (data.length < pageSize) break;
+      offset += pageSize;
+    }
+    return rows;
+  };
+
+  const sliceResults = await Promise.all(slices.map(fetchSlice));
+  const seen = new Set<string>();
+  const filtered: any[] = [];
+  for (const list of sliceResults) {
+    for (const h of list) {
+      const idKey = String(h.id ?? "");
+      if (idKey && seen.has(idKey)) continue;
+      if (idKey) seen.add(idKey);
+      const opDate = resolveOperationalDate(h);
+      if (opDate >= params.startDate && opDate <= params.endDate) {
+        filtered.push(h);
+      }
+    }
+  }
+  return filtered;
+}
+
+const monthlyReportCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+const MONTHLY_CACHE_TTL_MS = 60_000;
+
+// ============================================================================
 // TOOL 2: get_monthly_machine_report
 // ============================================================================
 const monthlyMachineSchema = z.object({
@@ -502,13 +626,19 @@ async function executeMonthlyMachineReport(rawArgs: Record<string, unknown>) {
   const endDate = `${year}-${mStr}-${String(lastDay).padStart(2, "0")}`;
   const limit = clampLimit(args.limit, 31, 50);
 
+  const cacheKey = `${year}-${mStr}::${(args.machine || "ALL").toUpperCase().trim()}::${limit}`;
+  const cached = monthlyReportCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.payload;
+  }
+
   const [configMap, headers] = await Promise.all([
     fetchMachineConfigMap(),
-    fetchProductionHeadersForWindow({
+    fetchMonthlyHeadersFast({
       startDate,
       endDate,
       machine: args.machine,
-      maxRows: 12000,
+      includeOperatorsAndGroups: Boolean(args.machine),
     }),
   ]);
 
@@ -649,7 +779,7 @@ async function executeMonthlyMachineReport(rawArgs: Record<string, unknown>) {
       : totalRawDef;
     const totalDt = sortedDays.reduce((s, d) => s + d.downtime_seconds, 0);
 
-    return {
+    const singleResult = {
       mode: "single_machine_daily_breakdown",
       period: { month, year, start_date: startDate, end_date: endDate },
       machine: mc,
@@ -669,6 +799,12 @@ async function executeMonthlyMachineReport(rawArgs: Record<string, unknown>) {
       },
       daily_rows,
     };
+    if (monthlyReportCache.size > 30) monthlyReportCache.clear();
+    monthlyReportCache.set(cacheKey, {
+      expiresAt: Date.now() + MONTHLY_CACHE_TTL_MS,
+      payload: singleResult,
+    });
+    return singleResult;
   }
 
   // All-machines monthly comparison
@@ -759,7 +895,7 @@ async function executeMonthlyMachineReport(rawArgs: Record<string, unknown>) {
     };
   });
 
-  return {
+  const allResult = {
     mode: "all_machines_monthly_summary",
     period: { month, year, start_date: startDate, end_date: endDate },
     summary: {
@@ -779,6 +915,12 @@ async function executeMonthlyMachineReport(rawArgs: Record<string, unknown>) {
     },
     machines,
   };
+  if (monthlyReportCache.size > 30) monthlyReportCache.clear();
+  monthlyReportCache.set(cacheKey, {
+    expiresAt: Date.now() + MONTHLY_CACHE_TTL_MS,
+    payload: allResult,
+  });
+  return allResult;
 }
 
 // ============================================================================

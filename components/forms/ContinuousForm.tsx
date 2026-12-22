@@ -18,7 +18,7 @@ import { getProductionPlan, getLatestMachineHeader } from "@/actions/plan-action
 import { getMachineConfigs } from "@/actions/machine-config-actions";
 import { getOperatorsList } from "@/actions/operator-actions";
 import { createClient } from "@/lib/supabase/client";
-import { getJakartaDateTimeString, formatDurationSmart } from "@/lib/shift-utils";
+import { getJakartaDateTimeString, formatDurationSmart, getShiftDate } from "@/lib/shift-utils";
 import { triggerPiggybackSync } from "@/lib/offline-store";
 import { checkMachineHasActiveBlock } from "@/lib/local-sim-block";
 import { readHeaderShiftMeta } from "@/lib/header-shift-guard";
@@ -1041,7 +1041,7 @@ export default function ContinuousForm({
       const awal = parseFloat(watchMeterAwal || "0") || 0;
       const akhir = parseFloat(watchMeterAkhir) || 0;
       if (!isNaN(awal) && !isNaN(akhir)) {
-        if (watchNomorMc === "T2A") {
+        if (String(watchNomorMc || "").trim().toUpperCase().startsWith("T")) {
           setValue("hasilProduksiMeter", String(Math.max(awal - akhir, 0)));
         } else {
           setValue("hasilProduksiMeter", String(Math.max(akhir - awal, 0)));
@@ -1124,7 +1124,7 @@ export default function ContinuousForm({
     const nextMeterStartNum = result.success ? (result.meterStart ?? 0) : 0;
     const nomorMcStr = getValues("nomorMc");
 
-    if (nomorMcStr === "T2A") {
+    if (String(nomorMcStr || "").trim().toUpperCase().startsWith("T")) {
       if (nextMeterStartNum > 0) {
         // Continuing same roll from previous shift — lock with previous remaining
         setValue("meterAwal", String(nextMeterStartNum), {
@@ -1200,7 +1200,7 @@ export default function ContinuousForm({
       const nextMeterStartNum = result.success ? (result.meterStart ?? 0) : 0;
       const nextMeterStartStr = String(nextMeterStartNum);
 
-      if (watchNomorMc === "T2A") {
+      if (String(watchNomorMc || "").trim().toUpperCase().startsWith("T")) {
         if (nextMeterStartNum > 0) {
           setValue("meterAwal", nextMeterStartStr, {
             shouldDirty: false,
@@ -1501,6 +1501,7 @@ export default function ContinuousForm({
         if (value?.nomorMc) {
           const mc = String(value.nomorMc).trim().toUpperCase();
           if (mc) {
+            localStorage.setItem(`dji_form_draft_continuous_${mc}`, JSON.stringify(value));
             localStorage.setItem("dji_last_selected_mc", mc);
             const existingRaw = localStorage.getItem("dji_form_header");
             const existing = existingRaw ? JSON.parse(existingRaw) : {};
@@ -1529,6 +1530,71 @@ export default function ContinuousForm({
     });
     return () => subscription.unsubscribe();
   }, [watch, isEdit]);
+
+  // Daftar mesin Tricote (awalan T) untuk fitur 2 Mesin dalam 1 Tablet (Quick Switch)
+  const tricoteMachines = React.useMemo(() => {
+    const keys = Object.keys(machineInputTypes)
+      .map((k) => k.trim().toUpperCase())
+      .filter((k) => k.startsWith("T") && machineInputTypes[k] !== "PANEL");
+    const merged = Array.from(new Set(["T1C", "T2A", ...keys]));
+    return merged.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [machineInputTypes]);
+
+  const activeMcUpper = String(watchNomorMc || "").trim().toUpperCase();
+  const isTricoteQuickSwitchVisible = !isEdit && activeMcUpper.startsWith("T") && tricoteMachines.length >= 2;
+
+  const handleQuickSwitchMachine = (nextMcRaw: string) => {
+    const nextMc = nextMcRaw.trim().toUpperCase();
+    const curMc = String(getValues("nomorMc") || "").trim().toUpperCase();
+    if (!nextMc || nextMc === curMc) return;
+
+    try {
+      const currentSnapshot = getValues();
+      if (curMc) {
+        localStorage.setItem(`dji_form_draft_continuous_${curMc}`, JSON.stringify(currentSnapshot));
+      }
+
+      const savedNextRaw = localStorage.getItem(`dji_form_draft_continuous_${nextMc}`);
+      const keepGroupId = currentSnapshot.groupId;
+      const keepOperatorId = currentSnapshot.operatorId;
+      const keepTanggal = currentSnapshot.tanggalProduksi;
+
+      if (savedNextRaw) {
+        const parsedNext = JSON.parse(savedNextRaw);
+        reset({
+          ...currentSnapshot,
+          ...parsedNext,
+          nomorMc: nextMc,
+          groupId: keepGroupId || parsedNext.groupId || "",
+          operatorId: keepOperatorId || parsedNext.operatorId || "",
+          tanggalProduksi: keepTanggal || parsedNext.tanggalProduksi || getShiftDate(new Date()),
+          downtimeEvents: Array.isArray(parsedNext.downtimeEvents) ? parsedNext.downtimeEvents : [],
+        });
+      } else {
+        reset({
+          ...currentSnapshot,
+          nomorMc: nextMc,
+          designId: "",
+          potonganKe: "",
+          meterAwal: "",
+          meterAkhir: "",
+          hasilProduksiMeter: "",
+          noOrderBarang: "",
+          noCustomer: "",
+          downtimeEvents: [],
+        });
+      }
+
+      localStorage.setItem("dji_last_selected_mc", nextMc);
+      const rawHdr = localStorage.getItem("dji_form_header");
+      const hdrObj = rawHdr ? JSON.parse(rawHdr) : {};
+      hdrObj.nomorMc = nextMc;
+      localStorage.setItem("dji_form_header", JSON.stringify(hdrObj));
+    } catch (err) {
+      console.error("[ContinuousForm] Gagal pindah mesin cepat:", err);
+      setValue("nomorMc", nextMc, { shouldValidate: true, shouldDirty: true });
+    }
+  };
 
   // Handler untuk mengecek dan memicu modal serah terima shift secara instan saat operator diganti
   const checkAndPromptHandover = async (customOpId?: string) => {
@@ -1748,7 +1814,8 @@ export default function ContinuousForm({
     }
 
     const isIstirahatReport = hasMeterAkhirInput && (data.jenisLaporan === "Mulai Istirahat" || data.jenisLaporan === "Selesai Istirahat");
-    const isT2ACutSubmit = data.nomorMc === "T2A" && meterAkhirNum === 0;
+    const isTricoteSubmit = String(data.nomorMc || "").trim().toUpperCase().startsWith("T");
+    const isT2ACutSubmit = isTricoteSubmit && meterAkhirNum === 0;
     const effectiveIsLastRoll = isLastRoll || isT2ACutSubmit || Boolean(data.tanggalPotong);
 
     if (isT2ACutSubmit) {
@@ -1762,7 +1829,7 @@ export default function ContinuousForm({
 
     const meterAwalNum = parseFormMeterValue(data.meterAwal || watch("meterAwal"));
     if (meterAkhirNum !== null && meterAwalNum !== null && !isT2ACutSubmit) {
-      if (currentMc.toUpperCase() === "T2A") {
+      if (currentMc.toUpperCase().startsWith("T")) {
         if (meterAkhirNum > meterAwalNum) {
           setIsSubmitting(false);
           setIsProcessingSubmit(false);
@@ -1779,16 +1846,15 @@ export default function ContinuousForm({
       }
     }
 
-    // T2A: meterAwal = Target, meterAkhir = Counter reading, total calculated on backend
-    const isT2A = data.nomorMc === "T2A";
-    if (isT2A && !isT2ACutSubmit) {
+    // Mesin Tricote (awalan T): meterAwal = Target, meterAkhir = Counter reading, total calculated on backend
+    if (isTricoteSubmit && !isT2ACutSubmit) {
       if (
         !data.meterAwal ||
         data.meterAwal.toString().trim() === "" ||
         data.meterAwal === "0"
       ) {
         setErrorMsg(
-          "Untuk mesin T2A, masukkan Target Produksi terlebih dahulu.",
+          `Untuk mesin ${data.nomorMc}, masukkan Target Produksi terlebih dahulu.`,
         );
         setIsSubmitting(false);
         setIsProcessingSubmit(false);
@@ -1872,6 +1938,9 @@ export default function ContinuousForm({
         const { addPendingPayload } = await import("@/lib/offline-store");
         await addPendingPayload("continuous", data);
         localStorage.removeItem("dji_form_draft_continuous");
+        if (data.nomorMc) {
+          localStorage.removeItem(`dji_form_draft_continuous_${String(data.nomorMc).trim().toUpperCase()}`);
+        }
         setSuccessData({
           ...data,
           isOfflineSaved: true,
@@ -1902,6 +1971,9 @@ export default function ContinuousForm({
       if (result.success) {
         if (!isEdit) {
           localStorage.removeItem("dji_form_draft_continuous");
+        if (data.nomorMc) {
+          localStorage.removeItem(`dji_form_draft_continuous_${String(data.nomorMc).trim().toUpperCase()}`);
+        }
         }
         setSuccessData({
           ...data,
@@ -1926,6 +1998,9 @@ export default function ContinuousForm({
         await addPendingPayload("continuous", data);
         if (!isEdit) {
           localStorage.removeItem("dji_form_draft_continuous");
+        if (data.nomorMc) {
+          localStorage.removeItem(`dji_form_draft_continuous_${String(data.nomorMc).trim().toUpperCase()}`);
+        }
         }
         setSuccessData({
           ...data,
@@ -2217,7 +2292,7 @@ export default function ContinuousForm({
   return (
     <div
       className={cn(
-        "w-full border rounded-2xl sm:rounded-[24px] p-4 sm:p-6 lg:p-8 relative overflow-hidden transition-colors duration-300",
+        "w-full border rounded-2xl sm:rounded-[24px] p-4 sm:p-6 lg:p-8 relative overflow-x-clip transition-colors duration-300",
         isDark
           ? "bg-slate-900/95 border-slate-800 text-slate-100 shadow-[0_8px_30px_rgba(0,0,0,0.5)]"
           : "bg-white border-[#e9ecef] text-slate-800 shadow-[0_8px_30px_rgba(0,0,0,0.015)]"
@@ -2427,6 +2502,69 @@ export default function ContinuousForm({
       )}
 
 
+      {isTricoteQuickSwitchVisible && (
+        <div
+          className={cn(
+            "sticky top-16 md:top-3 z-30 mb-4 p-1.5 rounded-2xl border grid grid-cols-2 gap-1.5 backdrop-blur-md shadow-md transition-colors",
+            isDark
+              ? "bg-slate-900/90 border-slate-700/90 shadow-slate-950/60"
+              : "bg-white/95 border-slate-200/90 shadow-slate-200/70"
+          )}
+        >
+          {tricoteMachines.map((mc) => {
+            const isActive = mc === activeMcUpper;
+            let hasBlock = false;
+            let hasActiveTimer = false;
+            let pendingDtCount = 0;
+            if (typeof window !== "undefined") {
+              try {
+                hasBlock = Boolean(localStorage.getItem(`dji_machine_block_${mc}`));
+                hasActiveTimer = Boolean(localStorage.getItem(`dji_active_downtime_start_${mc}`));
+                if (!isActive) {
+                  const rawD = localStorage.getItem(`dji_form_draft_continuous_${mc}`);
+                  if (rawD) {
+                    const parsedD = JSON.parse(rawD);
+                    pendingDtCount = Array.isArray(parsedD?.downtimeEvents) ? parsedD.downtimeEvents.length : 0;
+                  }
+                }
+              } catch (_) {}
+            }
+            return (
+              <button
+                key={mc}
+                type="button"
+                onClick={() => handleQuickSwitchMachine(mc)}
+                className={cn(
+                  "py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] border",
+                  isActive
+                    ? "bg-[#0070bc] text-white border-[#0070bc] shadow-sm shadow-sky-600/20"
+                    : isDark
+                      ? "bg-slate-800/80 hover:bg-slate-800 text-slate-300 border-transparent"
+                      : "bg-white hover:bg-sky-50 text-slate-700 border-slate-200/70"
+                )}
+              >
+                <span>Mesin {mc}</span>
+                {hasBlock && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-500 text-white">
+                    Diblok
+                  </span>
+                )}
+                {!hasBlock && hasActiveTimer && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-white animate-pulse">
+                    Stop
+                  </span>
+                )}
+                {!isActive && pendingDtCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-sky-100 text-[#0070bc]">
+                    {pendingDtCount} DT
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <form
         onSubmit={handleSubmit(onSubmit, onInvalid)}
         className="space-y-4"
@@ -2534,7 +2672,7 @@ export default function ContinuousForm({
 
                 {showReportCardInfo && (
                   <div className="absolute top-10 left-2.5 right-2.5 p-3 bg-slate-900 text-white text-[11px] font-medium leading-relaxed rounded-xl z-30 shadow-xl border border-slate-700 animate-fadeIn">
-                    {watch("nomorMc") === "T2A"
+                    {activeMcUpper.startsWith("T")
                       ? "Gunakan tombol di bawah untuk melaporkan meter produksi."
                       : "Gunakan tombol di bawah jika ingin istirahat, jika beres potongan atau shift selesai."}
                   </div>
@@ -2546,7 +2684,7 @@ export default function ContinuousForm({
                     isDark ? "border-slate-900 shadow-emerald-950/40" : "border-white"
                   )}
                 >
-                  {watch("nomorMc") === "T2A"
+                  {activeMcUpper.startsWith("T")
                     ? "Laporan Meter"
                     : "Laporan Hasil"}
                 </div>
@@ -2559,11 +2697,11 @@ export default function ContinuousForm({
                         isDark ? "text-slate-100" : "text-emerald-950"
                       )}
                     >
-                      {watch("nomorMc") === "T2A"
+                      {activeMcUpper.startsWith("T")
                         ? "Pelaporan Meter Produksi"
                         : "Pelaporan Akhir Meter"}
                     </h4>
-                    {watch("nomorMc") !== "T2A" && (
+                    {!activeMcUpper.startsWith("T") && (
                       <div className="flex items-center justify-center gap-1.5 flex-wrap mt-2">
                         <span
                           className={cn(
@@ -2628,7 +2766,7 @@ export default function ContinuousForm({
                       <>
                         <FileText className="w-5 h-5" />
                         <span>
-                          {watch("nomorMc") === "T2A"
+                          {activeMcUpper.startsWith("T")
                             ? "Lapor Meter"
                             : "Lapor Meter Terakhir"}
                         </span>
@@ -3022,7 +3160,7 @@ export default function ContinuousForm({
               onClick={() => {
                 if (isSubmitting || isProcessingSubmit) return;
                 setIsProcessingSubmit(true);
-                if (watch("nomorMc") !== "T2A") {
+                if (!activeMcUpper.startsWith("T")) {
                   setValue("meterAwal", "");
                 }
                 setValue("meterAkhir", "");
@@ -3107,7 +3245,7 @@ export default function ContinuousForm({
               </div>
 
               <div className="space-y-3 relative z-10">
-                {watch("nomorMc") === "T2A" ? (
+                {activeMcUpper.startsWith("T") ? (
                   <div className="space-y-3">
                     {isMeterAwalLocked && originalT2ATarget !== null && (
                       <div
@@ -3523,7 +3661,7 @@ export default function ContinuousForm({
               </div>
 
               <div className="flex gap-3 mt-6 relative z-10">
-                {watch("nomorMc") === "T2A" && !isMeterAwalLocked ? (
+                {activeMcUpper.startsWith("T") && !isMeterAwalLocked ? (
                   <>
                     <button
                       type="button"
@@ -3539,10 +3677,17 @@ export default function ContinuousForm({
                           );
                           return;
                         }
+                        const snap = watch();
                         localStorage.setItem(
                           "dji_form_draft_continuous",
-                          JSON.stringify(watch()),
+                          JSON.stringify(snap),
                         );
+                        if (activeMcUpper) {
+                          localStorage.setItem(
+                            `dji_form_draft_continuous_${activeMcUpper}`,
+                            JSON.stringify(snap),
+                          );
+                        }
                         setIsMeterModalOpen(false);
                         setErrorMsg(null);
                         setSuccessData({ isTargetSaved: true } as any);
@@ -3572,7 +3717,7 @@ export default function ContinuousForm({
                           const currentMeterAkhir = parseFloat(
                             watch("meterAkhir") || "0",
                           );
-                          if (currentMc === "T2A" && currentMeterAkhir === 0) {
+                          if (String(currentMc || "").trim().toUpperCase().startsWith("T") && currentMeterAkhir === 0) {
                             setIsLastRoll(true);
                             setValue(
                               "tanggalPotong",
@@ -3695,7 +3840,7 @@ export default function ContinuousForm({
                             }
                           }
 
-                          if (currentMc === "T2A" && currentMeterAkhir === 0) {
+                          if (String(currentMc || "").trim().toUpperCase().startsWith("T") && currentMeterAkhir === 0) {
                             setIsLastRoll(true);
                             setValue(
                               "tanggalPotong",

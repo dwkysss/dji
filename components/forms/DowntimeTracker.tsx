@@ -917,6 +917,13 @@ export default function DowntimeTracker({
 
   // Machine Blocking (Approach A) State
   const targetMc = watch("nomorMc") || "";
+  const normalizedTargetMc = String(targetMc || "").trim().toUpperCase();
+  const activeDowntimeStartKey = normalizedTargetMc
+    ? `dji_active_downtime_start_${normalizedTargetMc}`
+    : "dji_active_downtime_start";
+  const activeTimerSourceKey = normalizedTargetMc
+    ? `dji_active_timer_source_${normalizedTargetMc}`
+    : "dji_active_timer_source";
   const [activeBlock, setActiveBlock] = useState<any>(null);
   const [showHandoffModal, setShowHandoffModal] = useState(false);
   const [handoffNotes, setHandoffNotes] = useState("");
@@ -1581,7 +1588,8 @@ export default function DowntimeTracker({
       accumulatedSecRef.current = 0;
       setTempDuration(0);
       if (typeof window !== "undefined") {
-        localStorage.removeItem("dji_active_downtime_start");
+        localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
         localStorage.removeItem("dji_active_timer_source");
       }
 
@@ -1884,7 +1892,8 @@ export default function DowntimeTracker({
       accumulatedSecRef.current = 0;
       setTempDuration(0);
       if (typeof window !== "undefined") {
-        localStorage.removeItem("dji_active_downtime_start");
+        localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
         localStorage.removeItem("dji_active_timer_source");
       }
 
@@ -2855,7 +2864,8 @@ export default function DowntimeTracker({
     setLiveTimerSeconds(0);
     accumulatedSecRef.current = 0;
     setTempDuration(0);
-    localStorage.removeItem("dji_active_downtime_start");
+    localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
     setIsSavingMechanic(false);
     setIsUnblockingBlock(false);
     setDikerjakanOleh("Operator");
@@ -3020,13 +3030,40 @@ export default function DowntimeTracker({
       : (selectedPcsKeList.length > 0 && selectedPcsKeList.some((k) => !inputMeters[k] || inputMeters[k].trim() === "")))
   );
 
+  // Sinkronisasi ulang timer aktif ketika nomor mesin berubah (mendukung 2 mesin dalam 1 tablet)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (activeBlock) return;
+    const savedStart = localStorage.getItem(activeDowntimeStartKey);
+    if (savedStart) {
+      const parsed = parseInt(savedStart, 10);
+      const elapsedSec = (Date.now() - parsed) / 1000;
+      if (!isNaN(parsed) && elapsedSec >= 0 && elapsedSec < 24 * 3600) {
+        activeTimerStartRef.current = parsed;
+        setTimerStartRef(parsed);
+        setLiveTimerSeconds(Math.floor(elapsedSec));
+        setIsTimerRunning(true);
+        const savedSrc = localStorage.getItem(activeTimerSourceKey);
+        if (savedSrc) {
+          timerSourceRef.current = savedSrc;
+          setCurrentTimerSource(savedSrc);
+        }
+        return;
+      }
+    }
+    activeTimerStartRef.current = null;
+    setIsTimerRunning(false);
+    setTimerStartRef(null);
+    setLiveTimerSeconds(0);
+  }, [activeDowntimeStartKey, activeTimerSourceKey, activeBlock]);
+
   useEffect(() => {
     // 1. Recover saved timer if it exists (for long downtimes)
     if (activeBlock) {
       // Jika mesin sedang diblok (dalam perbaikan), pastikan timer downtime normal mati dan bersih
       if (typeof window !== "undefined") {
-        localStorage.removeItem("dji_active_downtime_start");
-        localStorage.removeItem("dji_active_timer_source");
+        localStorage.removeItem(activeDowntimeStartKey);
+        localStorage.removeItem(activeTimerSourceKey);
       }
       activeTimerStartRef.current = null;
       if (isTimerRunning) {
@@ -3037,14 +3074,14 @@ export default function DowntimeTracker({
       return;
     }
 
-    const savedStart = localStorage.getItem("dji_active_downtime_start");
+    const savedStart = localStorage.getItem(activeDowntimeStartKey);
     if (savedStart && !isTimerRunning) {
       const parsed = parseInt(savedStart);
       const elapsedSec = (Date.now() - parsed) / 1000;
       // Jika timer tersimpan di local storage sudah berumur > 24 jam (86.400 detik), anggap basi/dibuang!
       if (elapsedSec > 24 * 3600) {
-        localStorage.removeItem("dji_active_downtime_start");
-        localStorage.removeItem("dji_active_timer_source");
+        localStorage.removeItem(activeDowntimeStartKey);
+        localStorage.removeItem(activeTimerSourceKey);
         activeTimerStartRef.current = null;
       } else if (elapsedSec >= AUTO_BLOCK_THRESHOLD_SEC) {
         executeAutoBlock(parsed);
@@ -3069,7 +3106,7 @@ export default function DowntimeTracker({
       setLiveTimerSeconds(0);
     }
     return () => clearInterval(interval);
-  }, [isTimerRunning, timerStartRef, activeBlock]);
+  }, [isTimerRunning, timerStartRef, activeBlock, activeDowntimeStartKey, activeTimerSourceKey]);
 
   const [showCancelTimerConfirmModal, setShowCancelTimerConfirmModal] = useState(false);
 
@@ -3090,7 +3127,7 @@ export default function DowntimeTracker({
           activeTimerStartRef.current = now;
           setTimerStartRef(now);
           setLiveTimerSeconds(initialDuration);
-          localStorage.setItem("dji_active_downtime_start", now.toString());
+          localStorage.setItem(activeDowntimeStartKey, now.toString());
         }
         return;
       }
@@ -3102,15 +3139,15 @@ export default function DowntimeTracker({
     setIsTimerRunning(true);
     setTimerStartRef(now);
     setLiveTimerSeconds(initialDuration);
-    localStorage.setItem("dji_active_downtime_start", now.toString());
+    localStorage.setItem(activeDowntimeStartKey, now.toString());
 
     const srcStr = typeof source === "string" ? source : (source?.source || "Manual");
     const isEsp32 = srcStr.includes("ESP32") || srcStr.includes("mDNS") || srcStr.includes("WebSocket") || srcStr.includes("Wi-Fi");
     const normalizedSource = isEsp32 ? "ESP32_WiFi" : "Manual";
     timerSourceRef.current = normalizedSource;
     setCurrentTimerSource(normalizedSource);
-    localStorage.setItem("dji_active_timer_source", normalizedSource);
-  }, [activeBlock]);
+    localStorage.setItem(activeTimerSourceKey, normalizedSource);
+  }, [activeBlock, activeDowntimeStartKey, activeTimerSourceKey]);
 
   const handleCancelTimer = () => {
     setShowCancelTimerConfirmModal(true);
@@ -3123,8 +3160,8 @@ export default function DowntimeTracker({
     setLiveTimerSeconds(0);
     accumulatedSecRef.current = 0;
     setTempDuration(0);
-    localStorage.removeItem("dji_active_downtime_start");
-    localStorage.removeItem("dji_active_timer_source");
+    localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
     setShowCancelTimerConfirmModal(false);
   };
 
@@ -3139,22 +3176,22 @@ export default function DowntimeTracker({
       return;
     }
 
-    const savedStartStr = localStorage.getItem("dji_active_downtime_start");
+    const savedStartStr = localStorage.getItem(activeDowntimeStartKey);
     const startTimestamp = activeTimerStartRef.current || (savedStartStr ? parseInt(savedStartStr) : null);
 
     if (startTimestamp === null) {
       return;
     }
 
-    const savedSource = localStorage.getItem("dji_active_timer_source");
+    const savedSource = localStorage.getItem(activeTimerSourceKey);
     const srcStr = typeof source === "string" ? source : (source?.source || savedSource || timerSourceRef.current || "Manual");
     const isEsp32 = srcStr.includes("ESP32") || srcStr.includes("mDNS") || srcStr.includes("WebSocket") || srcStr.includes("Wi-Fi");
     const finalSource = isEsp32 ? "ESP32_WiFi" : "Manual";
     setCurrentTimerSource(finalSource);
 
     activeTimerStartRef.current = null;
-    localStorage.removeItem("dji_active_downtime_start");
-    localStorage.removeItem("dji_active_timer_source");
+    localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
 
     setIsTimerRunning(false);
     setTimerStartRef(null);
@@ -3173,19 +3210,62 @@ export default function DowntimeTracker({
     const MAX_ALLOWED_SEC = 24 * 3600;
     const finalDuration = rawDuration > MAX_ALLOWED_SEC ? MAX_ALLOWED_SEC : (rawDuration < 1 ? 1 : rawDuration);
 
+    const nowMs = Date.now();
+    const newStartEpochMs = nowMs - finalDuration * 1000;
     const startTimeStr = new Date(startTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    const currentList = watch("downtimeEvents") || fields || [];
+
+    // Anti-duplikat kumulatif ESP32:
+    // Jika sensor flicker / reconnect dan mengirim sinyal STOP beruntun dari waktu mulai yang sama (±8 detik),
+    // perbarui durasi event terakhir alih-alih menambah baris baru yang membuat downtime dobel-dobel.
+    if (isEsp32 && currentList.length > 0) {
+      const lastIndex = currentList.length - 1;
+      const lastEvt: any = currentList[lastIndex];
+      const lastIsEsp32 =
+        lastEvt?.triggerSource === "ESP32_WiFi" ||
+        String(lastEvt?.triggerSource || "").includes("ESP32");
+      if (lastIsEsp32) {
+        const lastIdTs = parseInt(String(lastEvt?.id || "").split("-")[0], 10);
+        const lastDur = Number(lastEvt?.durasiDetik) || 0;
+        const lastStartEpochMs =
+          typeof lastEvt?.stopStartEpochMs === "number"
+            ? lastEvt.stopStartEpochMs
+            : !Number.isNaN(lastIdTs) && lastIdTs > 1_000_000_000_000
+              ? lastIdTs - lastDur * 1000
+              : null;
+
+        if (
+          lastStartEpochMs !== null &&
+          Math.abs(newStartEpochMs - lastStartEpochMs) <= 8000 &&
+          finalDuration >= lastDur
+        ) {
+          const mergedEvt = {
+            ...lastEvt,
+            durasiDetik: finalDuration,
+            stopStartEpochMs: lastStartEpochMs,
+          };
+          const mergedList = [...currentList];
+          mergedList[lastIndex] = mergedEvt;
+          update(lastIndex, mergedEvt);
+          updateFormDowntimeEvents(mergedList);
+          return;
+        }
+      }
+    }
+
     const newUnclassifiedEvent: any = {
-      id: `${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: `${nowMs}-${Math.random().toString(36).substring(2, 7)}`,
       durasiDetik: finalDuration,
       pcsKe: pcsKeys.length === 1 ? (pcsKeys[0] || "1") : "",
       dikerjakanOleh: currentOperatorName || "Operator",
       problems: [],
       triggerSource: finalSource,
       stopStartTime: startTimeStr,
+      stopStartEpochMs: newStartEpochMs,
       isResolved: false,
     };
 
-    const currentList = watch("downtimeEvents") || fields || [];
     const newIndex = currentList.length;
     const updatedList = [...currentList, newUnclassifiedEvent];
     append(newUnclassifiedEvent);
@@ -3206,7 +3286,7 @@ export default function DowntimeTracker({
     } else {
       handleOpenClassifyModal(newIndex, newUnclassifiedEvent);
     }
-  }, [currentOperatorName, fields, watch, append, activeBlock]);
+  }, [currentOperatorName, fields, watch, append, update, activeBlock]);
 
   useEffect(() => {
     if (onRegisterRef.current) {
@@ -3965,7 +4045,8 @@ export default function DowntimeTracker({
         setLiveTimerSeconds(0);
         accumulatedSecRef.current = 0;
         setTempDuration(0);
-        localStorage.removeItem("dji_active_downtime_start");
+        localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
         return;
       }
 
@@ -4028,7 +4109,8 @@ export default function DowntimeTracker({
       setLiveTimerSeconds(0);
       accumulatedSecRef.current = 0;
       setTempDuration(0);
-      localStorage.removeItem("dji_active_downtime_start");
+      localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
       setIsUnblockingBlock(false);
       setDikerjakanOleh("Operator");
       setNamaPenanganan("");
@@ -4272,7 +4354,8 @@ export default function DowntimeTracker({
         setLiveTimerSeconds(0);
         accumulatedSecRef.current = 0;
         setTempDuration(0);
-        localStorage.removeItem("dji_active_downtime_start");
+        localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
         return;
       }
 
@@ -4356,7 +4439,8 @@ export default function DowntimeTracker({
       setTimerStartRef(null);
       setLiveTimerSeconds(0);
       accumulatedSecRef.current = 0;
-      localStorage.removeItem("dji_active_downtime_start");
+      localStorage.removeItem(activeDowntimeStartKey);
+    localStorage.removeItem(activeTimerSourceKey);
       if (unresolvedDowntime) {
         setUnresolvedDowntime(null);
         localStorage.removeItem("dji_unresolved_downtime");
