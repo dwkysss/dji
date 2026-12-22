@@ -530,12 +530,14 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
         socketRef.current = ws;
 
         ws.onopen = () => {
+          if (socketRef.current !== ws) return;
           reconnectAttemptsRef.current = 0;
           setConnectionStatus("terhubung");
           addLog("CONNECTED", `Terhubung ke ESP32 Wi-Fi WebSocket (${host}:81)`, "SYSTEM");
         };
 
         ws.onmessage = (event) => {
+          if (socketRef.current !== ws) return;
           try {
             const data = JSON.parse(event.data);
             // Payload format: {"machine":"M1","status":"START","duration":45}
@@ -574,6 +576,7 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
         };
 
         ws.onclose = () => {
+          if (socketRef.current !== ws) return;
           setConnectionStatus("terputus");
           socketRef.current = null;
 
@@ -711,7 +714,8 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
   // Hubungkan ke ESP32 hanya jika berada di halaman mesin (/input, /edit) DAN targetHost sudah diset oleh mesin terpetakan
   useEffect(() => {
     if (isMachineRoute && targetHost.trim()) {
-      if (!isManualDisconnectRef.current && (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN)) {
+      const rs = socketRef.current?.readyState;
+      if (!isManualDisconnectRef.current && rs !== WebSocket.OPEN && rs !== WebSocket.CONNECTING) {
         connect(targetHost);
       }
     } else {
@@ -731,13 +735,15 @@ export function WifiProvider({ children }: { children: React.ReactNode }) {
   // Saat tablet dibuka kembali dari mode standby (layar nyala), sambungkan kembali jika di halaman mesin dengan ESP32
   useEffect(() => {
     const handleVisibilityChange = () => {
+      const rs = socketRef.current?.readyState;
       if (
         typeof document !== "undefined" &&
         document.visibilityState === "visible" &&
         isMachineRoute &&
         targetHost.trim() &&
         !isManualDisconnectRef.current &&
-        (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN)
+        rs !== WebSocket.OPEN &&
+        rs !== WebSocket.CONNECTING
       ) {
         reconnectAttemptsRef.current = 0;
         connect(targetHost);

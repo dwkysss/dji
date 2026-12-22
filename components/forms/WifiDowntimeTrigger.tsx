@@ -225,7 +225,11 @@ export default function WifiDowntimeTrigger({
             type="button"
             onClick={() => {
               if (connectionStatus === "terputus") {
-                connect();
+                if (currentConfig.configured && currentConfig.host) {
+                  connect(currentConfig.host);
+                } else {
+                  setShowControllerModal(true);
+                }
               }
             }}
             disabled={connectionStatus !== "terputus"}
