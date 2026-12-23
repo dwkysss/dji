@@ -12,13 +12,37 @@ import {
   XCircle,
   Loader2,
   AlertTriangle,
-  Clock
+  Clock,
+  Edit3,
+  Save,
+  X,
+  FileSpreadsheet,
 } from "lucide-react";
 import CompactHeaderCard from "@/components/forms/CompactHeaderCard";
 import { getQCHistoryDetailById } from "@/actions/qc-actions";
 import { getAllDetailsForPcs } from "@/actions/mending-actions";
+import { updateQcBatchCorrection, SheetSyncOutcome } from "@/actions/greige-correction-actions";
+import { formatStartDateTimeStr } from "@/lib/greige-time-utils";
+import { useAuth } from "@/lib/auth-context";
 import MeterHistoryTable from "./components/MeterHistoryTable";
 import PanelHistoryTable from "./components/PanelHistoryTable";
+
+const GREIGE_STAFF_LIST = ["Nurdin", "Hendra", "Taufik", "Oting", "Andri", "Atin"];
+
+const normalizeTimeInput = (val?: string | null) => {
+  if (!val) return "";
+  const m = String(val).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return "";
+  return `${m[1].padStart(2, "0")}:${m[2].padStart(2, "0")}:${(m[3] || "00").padStart(2, "0")}`;
+};
+
+const buildStaffOptions = (currentVal?: string) => {
+  const cur = (currentVal || "").trim();
+  if (cur && !GREIGE_STAFF_LIST.includes(cur)) {
+    return [cur, ...GREIGE_STAFF_LIST];
+  }
+  return GREIGE_STAFF_LIST;
+};
 
 const cleanMeterVal = (val: any) => {
   if (val === null || val === undefined) return "";
@@ -103,10 +127,104 @@ function QCDetailContent() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id");
 
+  const { user } = useAuth();
+  const canEdit = user?.role === "admin" || user?.role === "kepala_shift";
+
   const [qcData, setQcData] = useState<any>(null);
   const [allPcsDetails, setAllPcsDetails] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Inline Edit Mode states
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [syncToSheet, setSyncToSheet] = useState(true);
+  const [saveNotice, setSaveNotice] = useState<{ type: "success" | "error"; text: string; sheetSync?: SheetSyncOutcome } | null>(null);
+  const [editForm, setEditForm] = useState({
+    tanggal_inspeksi: "",
+    petugas_inspeksi: "",
+    petugas_inspeksi_2: "",
+    petugas_inspeksi_3: "",
+    start_inspect: "",
+    finish_inspect: "",
+    berat_kain: "",
+  });
+  const [editSelections, setEditSelections] = useState<Record<string, number>>({});
+
+  const enterEditMode = () => {
+    if (!qcData) return;
+    setSaveNotice(null);
+    setEditForm({
+      tanggal_inspeksi: qcData.tanggal_inspeksi || "",
+      petugas_inspeksi: qcData.petugas_inspeksi || "",
+      petugas_inspeksi_2: qcData.petugas_inspeksi_2 || "",
+      petugas_inspeksi_3: qcData.petugas_inspeksi_3 || "",
+      start_inspect: normalizeTimeInput(qcData.start_inspect),
+      finish_inspect: normalizeTimeInput(qcData.finish_inspect),
+      berat_kain: qcData.berat_kain !== null && qcData.berat_kain !== undefined ? String(qcData.berat_kain) : "",
+    });
+    const sel: Record<string, number> = {};
+    (qcData.items || []).forEach((it: any) => {
+      const detId = it.detail?.id || it.production_detail_id;
+      if (detId) sel[detId] = Number(it.final_inspection_id || 1);
+    });
+    setEditSelections(sel);
+    setIsEditMode(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!qcData || !id) return;
+    setIsSavingEdit(true);
+    setSaveNotice(null);
+    try {
+      const itemsPayload = (qcData.items || [])
+        .map((it: any) => {
+          const detId = it.detail?.id || it.production_detail_id;
+          return {
+            itemId: it.id,
+            detailId: detId,
+            finalInspectionId: editSelections[detId] ?? Number(it.final_inspection_id || 1),
+          };
+        })
+        .filter((x: any) => x.itemId && x.detailId);
+
+      const res = await updateQcBatchCorrection({
+        batchId: qcData.id,
+        nomor_mc: header.nomor_mc || qcData.nomor_mc || "",
+        potongan_ke: header.potongan_ke || qcData.potongan_ke || "",
+        pcs_index: Number(qcData.pcs_index || 1),
+        tanggal_inspeksi: editForm.tanggal_inspeksi,
+        petugas_inspeksi: editForm.petugas_inspeksi,
+        petugas_inspeksi_2: editForm.petugas_inspeksi_2,
+        petugas_inspeksi_3: editForm.petugas_inspeksi_3,
+        start_inspect: editForm.start_inspect,
+        finish_inspect: editForm.finish_inspect,
+        berat_kain: editForm.berat_kain,
+        pause_seconds: qcData.pause_seconds || 0,
+        items: itemsPayload,
+        syncToSheet,
+      });
+
+      if (!res.success) {
+        setSaveNotice({ type: "error", text: res.error || "Gagal menyimpan perubahan." });
+      } else {
+        const refreshed = await getQCHistoryDetailById(id);
+        if (refreshed.success && refreshed.data) {
+          setQcData(refreshed.data);
+        }
+        setIsEditMode(false);
+        setSaveNotice({
+          type: "success",
+          text: "Perubahan data Inspeksi QC berhasil disimpan!",
+          sheetSync: res.sheetSync,
+        });
+      }
+    } catch (err: any) {
+      setSaveNotice({ type: "error", text: err?.message || "Terjadi kesalahan saat menyimpan." });
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const group = qcData || {};
   const header = group.header || {};
@@ -329,7 +447,64 @@ function QCDetailContent() {
             </div>
           </div>
         </div>
+
+        {canEdit && (
+          <div className="flex items-center gap-2 self-end sm:self-center">
+            {!isEditMode ? (
+              <button
+                type="button"
+                onClick={enterEditMode}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs sm:text-sm font-black shadow-sm flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span>Ubah Data</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isSavingEdit}
+                  onClick={() => setIsEditMode(false)}
+                  className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Batal</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingEdit}
+                  onClick={handleSaveEdit}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black shadow-sm flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingEdit ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>{isSavingEdit ? "Menyimpan..." : "Simpan"}</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
+
+      {saveNotice && (
+        <div className={`mb-4 p-3.5 rounded-xl border text-xs sm:text-sm font-bold flex flex-col gap-1.5 ${saveNotice.type === "success" ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-200 text-rose-800"}`}>
+          <div className="flex items-center gap-2">
+            {saveNotice.type === "success" ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />}
+            <span>{saveNotice.text}</span>
+          </div>
+          {saveNotice.sheetSync?.attempted && (
+            <div className="pl-6 flex flex-wrap gap-2 text-[11px] font-semibold">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700">
+                <FileSpreadsheet className="w-3 h-3" />
+                Jurnal Harian: {saveNotice.sheetSync.dailyInspectMending.success ? "Tersinkron" : saveNotice.sheetSync.dailyInspectMending.skipped ? "Dilewati" : "Gagal"}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700">
+                <FileSpreadsheet className="w-3 h-3" />
+                Tab Mesin: {saveNotice.sheetSync.potongKain.success ? "Tersinkron" : saveNotice.sheetSync.potongKain.skipped ? "Dilewati" : "Gagal"}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Header Info like Production Detail */}
       <CompactHeaderCard
@@ -392,7 +567,95 @@ function QCDetailContent() {
       />
 
       {/* QC Summary Info */}
-      <div className="mt-4 sm:mt-6 mb-4 sm:mb-6 bg-sky-50 border border-sky-200 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+      <div className={`mt-4 sm:mt-6 mb-4 sm:mb-6 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3 border transition-colors ${isEditMode ? "bg-amber-50/70 border-amber-300" : "bg-sky-50 border-sky-200"}`}>
+        {isEditMode ? (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Tanggal Inspeksi</label>
+                <input
+                  type="date"
+                  value={editForm.tanggal_inspeksi}
+                  onChange={(e) => setEditForm({ ...editForm, tanggal_inspeksi: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-slate-800 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Petugas 1</label>
+                <select
+                  value={editForm.petugas_inspeksi}
+                  onChange={(e) => setEditForm({ ...editForm, petugas_inspeksi: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="">-- Pilih Petugas --</option>
+                  {buildStaffOptions(editForm.petugas_inspeksi).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Petugas 2 (Opsional)</label>
+                <select
+                  value={editForm.petugas_inspeksi_2}
+                  onChange={(e) => setEditForm({ ...editForm, petugas_inspeksi_2: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="">-- Tidak Ada --</option>
+                  {buildStaffOptions(editForm.petugas_inspeksi_2).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Start Inspeksi (WIB)</label>
+                <input
+                  type="time"
+                  step="1"
+                  value={editForm.start_inspect}
+                  onChange={(e) => setEditForm({ ...editForm, start_inspect: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-mono font-bold text-slate-800 outline-none cursor-pointer"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">
+                  Finish Inspeksi • Durasi: {calculateDurationStr(editForm.start_inspect, editForm.finish_inspect, group.pause_seconds || 0)}
+                </label>
+                <input
+                  type="time"
+                  step="1"
+                  value={editForm.finish_inspect}
+                  onChange={(e) => setEditForm({ ...editForm, finish_inspect: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-mono font-bold text-slate-800 outline-none cursor-pointer"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Berat Kain (Kg)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={editForm.berat_kain}
+                  onChange={(e) => setEditForm({ ...editForm, berat_kain: e.target.value })}
+                  placeholder="Contoh: 16.5"
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-slate-800 outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-200/80 text-xs">
+              <label className="inline-flex items-center gap-2 font-bold text-amber-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncToSheet}
+                  onChange={(e) => setSyncToSheet(e.target.checked)}
+                  className="w-4 h-4 rounded text-[#0070bc] cursor-pointer"
+                />
+                <span>Update otomatis ke Google Sheets</span>
+              </label>
+              <span className="text-[11px] font-semibold text-amber-800">
+                Klik kotak ✓ / X / BS di tabel bawah untuk mengubah status per panel.
+              </span>
+            </div>
+          </>
+        ) : (
         <div className="flex-1 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
           <div>
             <h4 className="text-[10px] font-bold text-sky-600 uppercase tracking-wider mb-1">Petugas Inspeksi</h4>
@@ -404,7 +667,13 @@ function QCDetailContent() {
           <div>
             <h4 className="text-[10px] font-bold text-sky-600 uppercase tracking-wider mb-1">Start Inspeksi</h4>
             <p className="text-sm font-bold text-sky-900 font-mono">
-              {group.tanggal_inspeksi} {group.start_inspect || "-"}
+              {formatStartDateTimeStr(
+                group.tanggal_inspeksi,
+                group.start_inspect,
+                group.finish_inspect,
+                group.elapsed_seconds,
+                group.pause_seconds
+              )}
             </p>
           </div>
           <div>
@@ -436,6 +705,7 @@ function QCDetailContent() {
             </p>
           </div>
         </div>
+        )}
       </div>
 
       {/* Panel List Layout */}
@@ -457,7 +727,15 @@ function QCDetailContent() {
               {isMeteran ? (
                 <MeterHistoryTable detailsToDisplay={detailsToDisplay} header={header} />
               ) : (
-                <PanelHistoryTable detailsToDisplay={detailsToDisplay} header={header} />
+                <PanelHistoryTable
+                  detailsToDisplay={detailsToDisplay}
+                  header={header}
+                  isEditMode={isEditMode}
+                  editSelections={editSelections}
+                  onChangeSelection={(detId, val) =>
+                    setEditSelections((prev) => ({ ...prev, [detId]: val }))
+                  }
+                />
               )}
             </div>
           </div>

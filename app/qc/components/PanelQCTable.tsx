@@ -371,27 +371,37 @@ export default function PanelQCTable({
             }
 
             let hasRealError = false;
-            if (isBsPanel) {
+            if (isBsPanel && !isPanelInsertedByQc) {
               hasRealError = true;
-            } else if (item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
+            } else if (!isPanelInsertedByQc && item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
               hasRealError = item.production_defects.some((d: any) => {
                 const k = (d.kategori || "").toUpperCase().trim();
                 const det = (d.detail || "").toUpperCase().trim();
+                if (det.includes("[QC]") || d.is_qc) return false;
                 if (k.includes("ISTIRAHAT") || det.includes("ISTIRAHAT")) return false;
                 if (det.includes("GAGAL CACAT") || k === "G") return false;
                 return true;
               });
-            } else {
-              const katStr = (item.kategori_masalah || "").toUpperCase().trim();
-              const detStr = (item.detail_masalah || "").toUpperCase().trim();
-              if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+            } else if (!isPanelInsertedByQc) {
+              const nonQcDetailParts = String(item.detail_masalah || "")
+                .split(/[,|]/)
+                .map((s) => s.trim())
+                .filter((s) => {
+                  if (!s) return false;
+                  const u = s.toUpperCase();
+                  if (u.includes("[QC]") || u.includes("[TAMBAHAN QC]") || u.includes("[TAMBAHAN MENDING]")) return false;
+                  if (u.includes("ISTIRAHAT") || u.includes("START") || u.includes("FINISH") || u.includes("GAGAL CACAT")) return false;
+                  return true;
+                });
+              if (nonQcDetailParts.length > 0) {
                 hasRealError = true;
-              }
-              if (detStr && !detStr.includes("ISTIRAHAT") && !detStr.includes("START") && !detStr.includes("FINISH") && !detStr.includes("GAGAL CACAT")) {
-                hasRealError = true;
+              } else if (!hasTambahanQC) {
+                const katStr = (item.kategori_masalah || "").toUpperCase().trim();
+                if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+                  hasRealError = true;
+                }
               }
             }
-            if (hasTambahanQC) hasRealError = true;
 
             const hasError = hasRealError;
             const isGagalCacatOnly = (
@@ -716,11 +726,14 @@ export default function PanelQCTable({
                         <div className="flex flex-col gap-0.5">
                           {parsedCacatItems.map((cItem, idx) => {
                             const numPrefix = parsedCacatItems.length > 1 ? `${idx + 1}. ` : "";
+                            const isGagalItem = cItem.text.toLowerCase() === "gagal cacat";
                             return (
                               <div
                                 key={idx}
                                 className={
-                                  (isIstirahatOnly || isGagalCacatOnly)
+                                  cItem.isLineQc
+                                    ? "text-[#0070bc] font-semibold"
+                                    : (isIstirahatOnly || isGagalItem || isGagalCacatOnly)
                                     ? "text-slate-500 font-medium"
                                     : "text-rose-600 font-medium"
                                 }

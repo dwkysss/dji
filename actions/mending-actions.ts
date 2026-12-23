@@ -1112,27 +1112,118 @@ export async function getMendingReportSummary(
     const { data, error } = await query;
     if (error) return { success: false, error: error.message };
 
-    const formattedData = (data || []).map((d: any) => ({
-      id: d.id,
-      nomor_mc: d.nomor_mc,
-      design_id: d.design_id,
-      potongan_ke: d.potongan_ke,
-      pcs_index: d.pcs_index,
-      tanggal_mending: d.tanggal_final,
-      tanggal_final: d.tanggal_final,
-      petugas_mending: d.petugas_final,
-      petugas_final: d.petugas_final,
-      mending_grade_a: d.final_grade_a,
-      final_grade_a: d.final_grade_a,
-      mending_grade_b: d.final_grade_b,
-      final_grade_b: d.final_grade_b,
-      mending_grade_bs: d.final_grade_bs,
-      final_grade_bs: d.final_grade_bs,
-      total_panel: d.total_panel,
-      keterangan_mending: d.keterangan_final,
-      keterangan_final: d.keterangan_final,
-      created_at: d.created_at,
-    }));
+    const rows = data || [];
+    const headerMetaMap = new Map<
+      string,
+      { no_order_barang: string; no_customer: string; tanggal_potong: string; is_meteran: boolean }
+    >();
+    const beratMap = new Map<string, number>();
+
+    if (rows.length > 0) {
+      const uniquePairMap = new Map<string, { mc: string; pot: number }>();
+      for (const r of rows) {
+        const mc = String(r.nomor_mc || "").trim();
+        const pot = Number(r.potongan_ke);
+        if (mc && !isNaN(pot)) {
+          uniquePairMap.set(`${mc}_${pot}`, { mc, pot });
+        }
+      }
+      const uniquePairs = Array.from(uniquePairMap.values());
+
+      // Query per potongan secara paralel (limit kecil) agar 100% bebas dari batas 1.000 baris Supabase
+      const CONCURRENCY = 15;
+      for (let i = 0; i < uniquePairs.length; i += CONCURRENCY) {
+        const batchPairs = uniquePairs.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batchPairs.map(async (p) => {
+            const cutKey = `${p.mc}_${p.pot}`;
+            const [{ data: headerRows }, { data: qcRows }] = await Promise.all([
+              supabase
+                .from("production_headers")
+                .select("no_order_barang, no_customer, tanggal_potong, panel_no")
+                .eq("nomor_mc", p.mc)
+                .eq("potongan_ke", p.pot)
+                .order("tanggal_potong", { ascending: false, nullsFirst: false })
+                .limit(5),
+              supabase
+                .from("qc_inspection_batches")
+                .select("pcs_index, berat_kain")
+                .eq("nomor_mc", p.mc)
+                .eq("potongan_ke", p.pot)
+                .limit(20),
+            ]);
+
+            const meta = {
+              no_order_barang: "",
+              no_customer: "",
+              tanggal_potong: "",
+              is_meteran: false,
+            };
+            for (const h of headerRows || []) {
+              if (!meta.no_order_barang && h.no_order_barang) meta.no_order_barang = String(h.no_order_barang).trim();
+              if (!meta.no_customer && h.no_customer) meta.no_customer = String(h.no_customer).trim();
+              if (h.tanggal_potong) {
+                const tp = String(h.tanggal_potong).trim().slice(0, 10);
+                if (tp && (!meta.tanggal_potong || tp > meta.tanggal_potong)) meta.tanggal_potong = tp;
+              }
+              if (String(h.panel_no || "").toUpperCase() === "METERAN") {
+                meta.is_meteran = true;
+              }
+            }
+            headerMetaMap.set(cutKey, meta);
+
+            const seenPcs = new Set<string>();
+            let totalBerat = 0;
+            let hasBerat = false;
+            for (const qb of qcRows || []) {
+              const pcsKey = String(qb.pcs_index || 1);
+              if (seenPcs.has(pcsKey)) continue;
+              const bVal = parseFloat(String(qb.berat_kain ?? "").replace(",", "."));
+              if (!isNaN(bVal) && bVal > 0) {
+                seenPcs.add(pcsKey);
+                totalBerat += bVal;
+                hasBerat = true;
+              }
+            }
+            if (hasBerat) {
+              beratMap.set(cutKey, Number(totalBerat.toFixed(2)));
+            }
+          })
+        );
+      }
+    }
+
+    const formattedData = rows.map((d: any) => {
+      const cutKey = `${d.nomor_mc}_${d.potongan_ke}`;
+      const meta = headerMetaMap.get(cutKey);
+      const berat = beratMap.get(cutKey);
+      return {
+        id: d.id,
+        nomor_mc: d.nomor_mc,
+        design_id: d.design_id,
+        potongan_ke: d.potongan_ke,
+        pcs_index: d.pcs_index,
+        tanggal_mending: d.tanggal_final,
+        tanggal_final: d.tanggal_final,
+        petugas_mending: d.petugas_final,
+        petugas_final: d.petugas_final,
+        mending_grade_a: d.final_grade_a,
+        final_grade_a: d.final_grade_a,
+        mending_grade_b: d.final_grade_b,
+        final_grade_b: d.final_grade_b,
+        mending_grade_bs: d.final_grade_bs,
+        final_grade_bs: d.final_grade_bs,
+        total_panel: d.total_panel,
+        keterangan_mending: d.keterangan_final,
+        keterangan_final: d.keterangan_final,
+        created_at: d.created_at,
+        no_order_barang: meta?.no_order_barang || "",
+        no_customer: meta?.no_customer || "",
+        tanggal_potong: meta?.tanggal_potong || "",
+        berat_kain: berat !== undefined ? berat : null,
+        is_meteran: meta?.is_meteran || false,
+      };
+    });
 
     return { success: true, data: formattedData };
   } catch (err: any) {

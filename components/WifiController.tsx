@@ -498,7 +498,7 @@ export default function WifiController() {
       {activeTab === "mapping" && (
         <div className="flex flex-col gap-4">
           <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-800 leading-relaxed">
-            ðŸ’¡ <strong>Panduan Pemetaan:</strong> Atur nomor mesin yang terhubung ke masing-masing ESP32 serta channel pin fisiknya. Tersimpan otomatis di database Supabase sehingga langsung tersinkronisasi ke seluruh HP, tablet, dan PC operator pabrik.
+            <strong>Panduan Pemetaan:</strong> Atur nomor mesin yang terhubung ke masing-masing ESP32 serta channel pin fisiknya. Tersimpan otomatis di database Supabase sehingga langsung tersinkronisasi ke seluruh HP, tablet, dan PC operator pabrik.
           </div>
 
           {saveSuccessMsg && (
@@ -509,20 +509,20 @@ export default function WifiController() {
           )}
 
           {/* Tabel Pemetaan Mesin */}
-          <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="border border-slate-200 rounded-2xl overflow-x-auto shadow-2xs">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-extrabold uppercase text-[10px]">
                 <tr>
-                  <th className="px-3 py-2.5">Nomor Mesin</th>
-                  <th className="px-3 py-2.5">IP / Host ESP32</th>
-                  <th className="px-3 py-2.5">Channel Pin</th>
-                  <th className="px-2 py-2.5 text-center w-10">Aksi</th>
+                  <th className="px-2 sm:px-3 py-2.5 whitespace-nowrap">Mesin</th>
+                  <th className="px-2 sm:px-3 py-2.5 whitespace-nowrap">IP / Host ESP32</th>
+                  <th className="px-2 sm:px-3 py-2.5 whitespace-nowrap">Channel Pin</th>
+                  <th className="px-2 py-2.5 text-center w-11 whitespace-nowrap">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {Object.entries(editableMap).map(([mCode, cfg]) => (
                   <tr key={mCode} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="px-3 py-2 font-bold text-slate-800">
+                    <td className="px-2 sm:px-3 py-2 font-bold text-slate-800">
                       <input
                         type="text"
                         defaultValue={mCode}
@@ -532,25 +532,25 @@ export default function WifiController() {
                             handleUpdateMachineEntry(mCode, val, "host", cfg.host);
                           }
                         }}
-                        className="w-20 px-2 py-1 rounded-lg border border-slate-200 bg-white font-bold text-xs focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 outline-none"
+                        className="w-16 sm:w-20 px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-bold text-xs focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 outline-none"
                       />
                     </td>
-                    <td className="px-3 py-2 font-mono text-slate-600">
+                    <td className="px-2 sm:px-3 py-2 font-mono text-slate-600">
                       <input
                         type="text"
                         value={cfg.host}
                         onChange={(e) => handleUpdateMachineEntry(mCode, mCode, "host", e.target.value)}
                         placeholder={defaultDatabaseIp}
-                        className="w-full min-w-[120px] px-2 py-1 rounded-lg border border-slate-200 bg-white font-mono text-xs focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 outline-none"
+                        className="w-full min-w-[115px] px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 outline-none"
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-2 sm:px-3 py-2">
                       <select
                         value={cfg.channel}
                         onChange={(e) =>
                           handleUpdateMachineEntry(mCode, mCode, "channel", e.target.value as MachineChannel)
                         }
-                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white font-semibold text-xs text-slate-700 focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 outline-none"
+                        className="w-full min-w-[108px] px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold text-xs text-slate-700 focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 outline-none"
                       >
                         <option value="M1">M1 (GPIO 4)</option>
                         <option value="M2">M2 (GPIO 22)</option>
@@ -562,10 +562,10 @@ export default function WifiController() {
                       <button
                         type="button"
                         onClick={() => handleDeleteMachine(mCode)}
-                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
                         title={`Hapus Mesin ${mCode}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </td>
                   </tr>

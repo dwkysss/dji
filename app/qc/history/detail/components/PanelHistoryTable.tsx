@@ -8,10 +8,16 @@ import { isPanelGagalCacatAja } from "@/lib/mending-grade-utils";
 
 export default function PanelHistoryTable({
   detailsToDisplay,
-  header
+  header,
+  isEditMode = false,
+  editSelections,
+  onChangeSelection,
 }: {
   detailsToDisplay: any[];
   header: any;
+  isEditMode?: boolean;
+  editSelections?: Record<string, number>;
+  onChangeSelection?: (detailId: string, finalInspectionId: number) => void;
 }) {
   const displayItems = React.useMemo(() => {
     const sorted = [...detailsToDisplay].sort((a: any, b: any) => {
@@ -492,27 +498,37 @@ export default function PanelHistoryTable({
             const hasTambahanMnd = !!detail.keterangan_cacat?.includes("[TAMBAHAN MENDING]") || !!itemHeader?.keterangan_cacat?.includes("[TAMBAHAN MENDING]");
 
             let hasRealError = false;
-            if (isBsRow) {
+            if (isBsRow && !isPanelInsertedByQc) {
               hasRealError = true;
-            } else if (detail.production_defects && Array.isArray(detail.production_defects) && detail.production_defects.length > 0) {
+            } else if (!isPanelInsertedByQc && detail.production_defects && Array.isArray(detail.production_defects) && detail.production_defects.length > 0) {
               hasRealError = detail.production_defects.some((d: any) => {
                 const k = (d.kategori || "").toUpperCase().trim();
                 const det = (d.detail || "").toUpperCase().trim();
+                if (det.includes("[QC]") || d.is_qc) return false;
                 if (k.includes("ISTIRAHAT") || det.includes("ISTIRAHAT")) return false;
                 if (det.includes("GAGAL CACAT") || k === "G") return false;
                 return true;
               });
-            } else {
-              const katStr = (detail.kategori_masalah || "").toUpperCase().trim();
-              const detStr = (detail.detail_masalah || "").toUpperCase().trim();
-              if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+            } else if (!isPanelInsertedByQc) {
+              const nonQcDetailParts = String(detail.detail_masalah || "")
+                .split(/[,|]/)
+                .map((s) => s.trim())
+                .filter((s) => {
+                  if (!s) return false;
+                  const u = s.toUpperCase();
+                  if (u.includes("[QC]") || u.includes("[TAMBAHAN QC]") || u.includes("[TAMBAHAN MENDING]")) return false;
+                  if (u.includes("ISTIRAHAT") || u.includes("START") || u.includes("FINISH") || u.includes("GAGAL CACAT")) return false;
+                  return true;
+                });
+              if (nonQcDetailParts.length > 0) {
                 hasRealError = true;
-              }
-              if (detStr && !detStr.includes("ISTIRAHAT") && !detStr.includes("START") && !detStr.includes("FINISH") && !detStr.includes("GAGAL CACAT")) {
-                hasRealError = true;
+              } else if (!hasTambahanQC) {
+                const katStr = (detail.kategori_masalah || "").toUpperCase().trim();
+                if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+                  hasRealError = true;
+                }
               }
             }
-            if (hasTambahanQC) hasRealError = true;
 
             const isGagalCacatOnly = (
               (detail.detail_masalah || "").toUpperCase().includes("GAGAL CACAT") ||
@@ -620,11 +636,14 @@ export default function PanelHistoryTable({
                          <div className="flex flex-col gap-0.5">
                            {parsedCacatItems.map((cItem: any, lIdx: number) => {
                              const numPrefix = parsedCacatItems.length > 1 ? `${lIdx + 1}. ` : "";
+                             const isGagalItem = cItem.text.toLowerCase() === "gagal cacat";
                              return (
                                <div
                                  key={lIdx}
                                  className={
-                                   isGagalCacatOnly
+                                   cItem.isLineQc
+                                     ? "text-[#0070bc] font-semibold"
+                                     : (isGagalItem || isGagalCacatOnly)
                                      ? "text-slate-500 font-medium"
                                      : "text-rose-600 font-medium"
                                  }
@@ -662,33 +681,70 @@ export default function PanelHistoryTable({
                    })()}
                  </td>
 
-                <td className="px-1 py-1 text-center border-r border-slate-100">
-                  {isDeleted ? (
-                    <span className="text-slate-300 font-bold block text-center">-</span>
-                  ) : (
-                    <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${detail.final_inspection_id === 1 ? "border-emerald-500 bg-emerald-100 text-emerald-700 shadow-sm" : "border-slate-200 bg-white text-slate-300"}`}>
-                      {detail.final_inspection_id === 1 ? <CheckCircle className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5 text-slate-200" />}
-                    </div>
-                  )}
-                </td>
-                <td className="px-1 py-1 text-center border-r border-slate-100">
-                  {isDeleted ? (
-                    <span className="text-slate-300 font-bold block text-center">-</span>
-                  ) : (
-                    <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${detail.final_inspection_id === 3 ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm" : "border-slate-200 bg-white text-slate-300"}`}>
-                      {detail.final_inspection_id === 3 ? <X className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5 text-slate-200" />}
-                    </div>
-                  )}
-                </td>
-                <td className="px-1 py-1 text-center">
-                  {isDeleted ? (
-                    <span className="text-slate-300 font-bold block text-center">-</span>
-                  ) : (
-                    <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${detail.final_inspection_id === 4 ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm" : "border-slate-200 bg-white text-slate-300"}`}>
-                      <span className={`text-[10px] font-black ${detail.final_inspection_id === 4 ? "text-rose-700" : "text-slate-300"}`}>BS</span>
-                    </div>
-                  )}
-                </td>
+                {(() => {
+                  const activeFinalId =
+                    isEditMode && editSelections && editSelections[detail.id] !== undefined
+                      ? editSelections[detail.id]
+                      : detail.final_inspection_id;
+                  return (
+                    <>
+                      <td className="px-1 py-1 text-center border-r border-slate-100">
+                        {isDeleted ? (
+                          <span className="text-slate-300 font-bold block text-center">-</span>
+                        ) : isEditMode ? (
+                          <button
+                            type="button"
+                            onClick={() => onChangeSelection && onChangeSelection(detail.id, 1)}
+                            className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border transition-all cursor-pointer active:scale-95 ${activeFinalId === 1 ? "border-emerald-500 bg-emerald-100 text-emerald-700 shadow-sm ring-2 ring-emerald-400/40" : "border-slate-200 bg-white text-slate-300 hover:border-emerald-300 hover:bg-emerald-50/50"}`}
+                            title="Set Bagus (✓)"
+                          >
+                            <CheckCircle className={`w-3.5 h-3.5 ${activeFinalId === 1 ? "" : "text-slate-300"}`} />
+                          </button>
+                        ) : (
+                          <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${activeFinalId === 1 ? "border-emerald-500 bg-emerald-100 text-emerald-700 shadow-sm" : "border-slate-200 bg-white text-slate-300"}`}>
+                            {activeFinalId === 1 ? <CheckCircle className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5 text-slate-200" />}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-1 py-1 text-center border-r border-slate-100">
+                        {isDeleted ? (
+                          <span className="text-slate-300 font-bold block text-center">-</span>
+                        ) : isEditMode ? (
+                          <button
+                            type="button"
+                            onClick={() => onChangeSelection && onChangeSelection(detail.id, 3)}
+                            className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border transition-all cursor-pointer active:scale-95 ${activeFinalId === 3 ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm ring-2 ring-rose-400/40" : "border-slate-200 bg-white text-slate-300 hover:border-rose-300 hover:bg-rose-50/50"}`}
+                            title="Set Cacat (X)"
+                          >
+                            <X className={`w-3.5 h-3.5 ${activeFinalId === 3 ? "" : "text-slate-300"}`} />
+                          </button>
+                        ) : (
+                          <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${activeFinalId === 3 ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm" : "border-slate-200 bg-white text-slate-300"}`}>
+                            {activeFinalId === 3 ? <X className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5 text-slate-200" />}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-1 py-1 text-center">
+                        {isDeleted ? (
+                          <span className="text-slate-300 font-bold block text-center">-</span>
+                        ) : isEditMode ? (
+                          <button
+                            type="button"
+                            onClick={() => onChangeSelection && onChangeSelection(detail.id, 4)}
+                            className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border transition-all cursor-pointer active:scale-95 ${activeFinalId === 4 ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm ring-2 ring-rose-400/40" : "border-slate-200 bg-white text-slate-300 hover:border-rose-300 hover:bg-rose-50/50"}`}
+                            title="Set BS"
+                          >
+                            <span className={`text-[10px] font-black ${activeFinalId === 4 ? "text-rose-700" : "text-slate-300"}`}>BS</span>
+                          </button>
+                        ) : (
+                          <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${activeFinalId === 4 ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm" : "border-slate-200 bg-white text-slate-300"}`}>
+                            <span className={`text-[10px] font-black ${activeFinalId === 4 ? "text-rose-700" : "text-slate-300"}`}>BS</span>
+                          </div>
+                        )}
+                      </td>
+                    </>
+                  );
+                })()}
               </tr>
             );
           })}

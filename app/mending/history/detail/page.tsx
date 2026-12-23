@@ -15,12 +15,36 @@ import {
   AlertTriangle,
   Clock,
   CheckCircle,
-  QrCode
+  QrCode,
+  Edit3,
+  Save,
+  X,
+  FileSpreadsheet,
 } from "lucide-react";
 import CompactHeaderCard from "@/components/forms/CompactHeaderCard";
 import { PROBLEM_DETAILS } from "@/lib/constants";
 import { getAllDetailsForPcs, getMendingBatchById } from "@/actions/mending-actions";
+import { updateMendingBatchCorrection, SheetSyncOutcome } from "@/actions/greige-correction-actions";
+import { formatStartDateTimeStr } from "@/lib/greige-time-utils";
+import { useAuth } from "@/lib/auth-context";
 import { formatDefectLinesWithNumbering } from "@/lib/defect-format-utils";
+
+const GREIGE_STAFF_LIST = ["Nurdin", "Hendra", "Taufik", "Oting", "Andri", "Atin"];
+
+const normalizeTimeInput = (val?: string | null) => {
+  if (!val) return "";
+  const m = String(val).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return "";
+  return `${m[1].padStart(2, "0")}:${m[2].padStart(2, "0")}:${(m[3] || "00").padStart(2, "0")}`;
+};
+
+const buildStaffOptions = (currentVal?: string) => {
+  const cur = (currentVal || "").trim();
+  if (cur && !GREIGE_STAFF_LIST.includes(cur)) {
+    return [cur, ...GREIGE_STAFF_LIST];
+  }
+  return GREIGE_STAFF_LIST;
+};
 
 const cleanMeterVal = (val: any) => {
   if (val === null || val === undefined) return "";
@@ -105,10 +129,97 @@ function MendingDetailContent() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id");
 
+  const { user } = useAuth();
+  const canEdit = user?.role === "admin" || user?.role === "kepala_shift";
+
   const [mendingData, setMendingData] = useState<any>(null);
   const [allPcsDetails, setAllPcsDetails] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Inline Edit Mode states
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [syncToSheet, setSyncToSheet] = useState(true);
+  const [saveNotice, setSaveNotice] = useState<{ type: "success" | "error"; text: string; sheetSync?: SheetSyncOutcome } | null>(null);
+  const [editForm, setEditForm] = useState({
+    tanggal_mending: "",
+    petugas_mending: "",
+    start_mending: "",
+    finish_mending: "",
+  });
+  const [editGrades, setEditGrades] = useState<Record<string, string>>({});
+
+  const enterEditMode = () => {
+    if (!mendingData) return;
+    setSaveNotice(null);
+    setEditForm({
+      tanggal_mending: mendingData.tanggal_mending || "",
+      petugas_mending: mendingData.petugas_mending || "",
+      start_mending: normalizeTimeInput(mendingData.start_mending),
+      finish_mending: normalizeTimeInput(mendingData.finish_mending),
+    });
+    const grades: Record<string, string> = {};
+    (mendingData.items || []).forEach((it: any) => {
+      const detId = it.detail?.id || it.production_detail_id;
+      if (detId) grades[detId] = String(it.hasil_mending || "A").toUpperCase();
+    });
+    setEditGrades(grades);
+    setIsEditMode(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!mendingData || !id) return;
+    setIsSavingEdit(true);
+    setSaveNotice(null);
+    try {
+      const h = mendingData.header || {};
+      const itemsPayload = (mendingData.items || [])
+        .map((it: any) => {
+          const detId = it.detail?.id || it.production_detail_id;
+          return {
+            itemId: it.id,
+            detailId: detId,
+            grade: editGrades[detId] || String(it.hasil_mending || "A").toUpperCase(),
+          };
+        })
+        .filter((x: any) => x.itemId && x.detailId);
+
+      const res = await updateMendingBatchCorrection({
+        batchId: mendingData.id,
+        nomor_mc: h.nomor_mc || mendingData.nomor_mc || "",
+        potongan_ke: h.potongan_ke || mendingData.potongan_ke || "",
+        pcs_index: Number(mendingData.pcs_index || 1),
+        tanggal_mending: editForm.tanggal_mending,
+        petugas_mending: editForm.petugas_mending,
+        start_mending: editForm.start_mending,
+        finish_mending: editForm.finish_mending,
+        pause_seconds: mendingData.pause_seconds || 0,
+        keterangan_mending: mendingData.keterangan_mending || "",
+        items: itemsPayload,
+        syncToSheet,
+      });
+
+      if (!res.success) {
+        setSaveNotice({ type: "error", text: res.error || "Gagal menyimpan perubahan." });
+      } else {
+        const refreshed = await getMendingBatchById(id);
+        if (refreshed.success && refreshed.data) {
+          setMendingData(refreshed.data);
+        }
+        setIsEditMode(false);
+        setSaveNotice({
+          type: "success",
+          text: "Perubahan data Mending berhasil disimpan!",
+          sheetSync: res.sheetSync,
+        });
+      }
+    } catch (err: any) {
+      setSaveNotice({ type: "error", text: err?.message || "Terjadi kesalahan saat menyimpan." });
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   useEffect(() => {
     if (!mendingData) return;
@@ -895,14 +1006,73 @@ function MendingDetailContent() {
           </div>
         </div>
 
-        <Link
-          href={`/mending/barcode?mc=${encodeURIComponent(header.nomor_mc || "")}&potongan=${encodeURIComponent(header.potongan_ke || "")}&design=${encodeURIComponent(header.design_id || "")}`}
-          className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold shadow-xs hover:shadow-md transition-all flex items-center gap-2 cursor-pointer shrink-0 self-stretch sm:self-auto justify-center"
-        >
-          <QrCode className="w-4 h-4" />
-          <span>Cetak Barcode</span>
-        </Link>
+        <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end flex-wrap">
+          {canEdit && (
+            !isEditMode ? (
+              <button
+                type="button"
+                onClick={enterEditMode}
+                className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white text-xs font-black shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span>Ubah Data</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isSavingEdit}
+                  onClick={() => setIsEditMode(false)}
+                  className="h-10 px-3.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Batal</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingEdit}
+                  onClick={handleSaveEdit}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingEdit ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>{isSavingEdit ? "Menyimpan..." : "Simpan"}</span>
+                </button>
+              </>
+            )
+          )}
+
+          {!isEditMode && (
+            <Link
+              href={`/mending/barcode?mc=${encodeURIComponent(header.nomor_mc || "")}&potongan=${encodeURIComponent(header.potongan_ke || "")}&design=${encodeURIComponent(header.design_id || "")}`}
+              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold shadow-xs hover:shadow-md transition-all flex items-center gap-2 cursor-pointer shrink-0 justify-center"
+            >
+              <QrCode className="w-4 h-4" />
+              <span>Cetak Barcode</span>
+            </Link>
+          )}
+        </div>
       </div>
+
+      {saveNotice && (
+        <div className={`mb-4 p-3.5 rounded-xl border text-xs sm:text-sm font-bold flex flex-col gap-1.5 ${saveNotice.type === "success" ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-200 text-rose-800"}`}>
+          <div className="flex items-center gap-2">
+            {saveNotice.type === "success" ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />}
+            <span>{saveNotice.text}</span>
+          </div>
+          {saveNotice.sheetSync?.attempted && (
+            <div className="pl-6 flex flex-wrap gap-2 text-[11px] font-semibold">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700">
+                <FileSpreadsheet className="w-3 h-3" />
+                Jurnal Harian: {saveNotice.sheetSync.dailyInspectMending.success ? "Tersinkron" : saveNotice.sheetSync.dailyInspectMending.skipped ? "Dilewati" : "Gagal"}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700">
+                <FileSpreadsheet className="w-3 h-3" />
+                Tab Mesin: {saveNotice.sheetSync.potongKain.success ? "Tersinkron" : saveNotice.sheetSync.potongKain.skipped ? "Dilewati" : "Gagal"}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Header Info like Production Detail */}
       <CompactHeaderCard
@@ -965,7 +1135,71 @@ function MendingDetailContent() {
       />
 
       {/* Mending Summary Info */}
-      <div className="mt-4 sm:mt-6 mb-4 sm:mb-6 bg-sky-50 border border-sky-200 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+      <div className={`mt-4 sm:mt-6 mb-4 sm:mb-6 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-3 border transition-colors ${isEditMode ? "bg-amber-50/70 border-amber-300" : "bg-sky-50 border-sky-200"}`}>
+        {isEditMode ? (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Tanggal Mending</label>
+                <input
+                  type="date"
+                  value={editForm.tanggal_mending}
+                  onChange={(e) => setEditForm({ ...editForm, tanggal_mending: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-slate-800 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Petugas Mending</label>
+                <select
+                  value={editForm.petugas_mending}
+                  onChange={(e) => setEditForm({ ...editForm, petugas_mending: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="">-- Pilih Petugas --</option>
+                  {buildStaffOptions(editForm.petugas_mending).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">Start Mending (WIB)</label>
+                <input
+                  type="time"
+                  step="1"
+                  value={editForm.start_mending}
+                  onChange={(e) => setEditForm({ ...editForm, start_mending: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-mono font-bold text-slate-800 outline-none cursor-pointer"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-amber-800 uppercase tracking-wider mb-1">
+                  Finish Mending • Durasi: {calculateDurationStr(editForm.start_mending, editForm.finish_mending, group.pause_seconds || 0)}
+                </label>
+                <input
+                  type="time"
+                  step="1"
+                  value={editForm.finish_mending}
+                  onChange={(e) => setEditForm({ ...editForm, finish_mending: e.target.value })}
+                  className="w-full h-9 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-mono font-bold text-slate-800 outline-none cursor-pointer"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-200/80 text-xs">
+              <label className="inline-flex items-center gap-2 font-bold text-amber-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncToSheet}
+                  onChange={(e) => setSyncToSheet(e.target.checked)}
+                  className="w-4 h-4 rounded text-[#0070bc] cursor-pointer"
+                />
+                <span>Update otomatis ke Google Sheets</span>
+              </label>
+              <span className="text-[11px] font-semibold text-amber-800">
+                Klik kotak A / B / BS di tabel bawah untuk mengubah grade per panel.
+              </span>
+            </div>
+          </>
+        ) : (
         <div className="flex-1 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
           <div>
             <h4 className="text-[10px] font-bold text-sky-600 uppercase tracking-wider mb-1">Petugas Mending</h4>
@@ -976,7 +1210,25 @@ function MendingDetailContent() {
           <div>
             <h4 className="text-[10px] font-bold text-sky-600 uppercase tracking-wider mb-1">Start Mending</h4>
             <p className="text-sm font-bold text-sky-900 font-mono">
-              {group.tanggal_mending} {group.start_mending || "-"}
+              {(() => {
+                let elapsed = group.elapsed_seconds;
+                if (elapsed === undefined || elapsed === null) {
+                  const m = (group.keterangan_mending || "").match(/\[ELAPSED:(\d+)\]/);
+                  if (m && m[1]) elapsed = parseInt(m[1], 10);
+                }
+                let pause = group.pause_seconds || 0;
+                if (!pause) {
+                  const mp = (group.keterangan_mending || "").match(/\[PAUSE:(\d+)\]/);
+                  if (mp && mp[1]) pause = parseInt(mp[1], 10);
+                }
+                return formatStartDateTimeStr(
+                  group.tanggal_mending,
+                  group.start_mending,
+                  group.finish_mending,
+                  elapsed,
+                  pause
+                );
+              })()}
             </p>
           </div>
           <div>
@@ -1028,6 +1280,7 @@ function MendingDetailContent() {
             </p>
           </div>
         </div>
+        )}
       </div>
 
       {/* Panel List Layout */}
@@ -1465,7 +1718,9 @@ function MendingDetailContent() {
                               });
                             } else {
                               const cleanB = ketCacat.replace(/blok\s*/gi, "").trim();
-                              cacatLines.push(`(Blok ${cleanB})`);
+                              if (cleanB) {
+                                cacatLines.push(hasTambahanQC || !/^\d+([,\s-]+\d+)*$/.test(cleanB) ? cleanB : `(Blok ${cleanB})`);
+                              }
                             }
                           }
 
@@ -1485,7 +1740,28 @@ function MendingDetailContent() {
                         if (detail.keterangan_qc && detail.keterangan_qc !== "-") {
                           masalahLines.push(`QC: ${detail.keterangan_qc}`);
                         }
-                        masalahLines = formatDefectLinesWithNumbering(masalahLines);
+
+                        // Ringkas duplikat keterangan cacat identik & "Gagal Cacat" agar tidak berderet berulang-ulang di 1 panel
+                        const nonGagalLines: string[] = [];
+                        const seenNonGagal = new Set<string>();
+                        let hasGagalCacatLine = false;
+                        for (const mLine of masalahLines) {
+                          const stripped = mLine
+                            .replace(/^([A-Z0-9]\s*[-.]\s*|\d+\.\s*|\d+-\s*)/i, "")
+                            .trim();
+                          const normalizedKey = stripped.toLowerCase();
+                          if (normalizedKey === "gagal cacat") {
+                            hasGagalCacatLine = true;
+                          } else if (normalizedKey && !seenNonGagal.has(normalizedKey)) {
+                            seenNonGagal.add(normalizedKey);
+                            nonGagalLines.push(mLine);
+                          }
+                        }
+                        if (hasGagalCacatLine) {
+                          nonGagalLines.push("G - Gagal Cacat");
+                        }
+
+                        masalahLines = formatDefectLinesWithNumbering(nonGagalLines);
                       }
                       if (masalahLines.length === 0) masalahLines.push("-");
 
@@ -1591,6 +1867,8 @@ function MendingDetailContent() {
                                     );
                                   }
 
+                                  const isGagalCacatLine = clean.toLowerCase() === "gagal cacat";
+
                                   return (
                                     <span
                                       key={i}
@@ -1598,6 +1876,8 @@ function MendingDetailContent() {
                                       className={
                                         isLineQc
                                           ? "text-[#0070bc] font-semibold"
+                                          : isGagalCacatLine
+                                          ? "text-slate-500 font-medium"
                                           : item.hasIstirahat && line !== "-"
                                           ? "text-rose-600 font-medium"
                                           : line !== "-"
@@ -1612,27 +1892,70 @@ function MendingDetailContent() {
                               </div>
                             )}
                           </td>
-                          <td className="px-1 py-1.5 text-center border-r border-slate-100 border-b border-slate-100">
-                            {isGradable && !isDeleted ? (
-                              <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${item.hasil_mending_original === "A" ? "border-emerald-500 bg-emerald-100 text-emerald-700 shadow-sm" : "border-slate-200 bg-slate-50 text-slate-300"}`}>
-                                <CheckCircle className="w-3.5 h-3.5" />
-                              </div>
-                            ) : null}
-                          </td>
-                          <td className="px-1 py-1.5 text-center border-r border-slate-100 border-b border-slate-100">
-                            {isGradable && !isDeleted ? (
-                              <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${item.hasil_mending_original === "B" ? "border-amber-500 bg-amber-100 text-amber-700 shadow-sm" : "border-slate-200 bg-slate-50 text-slate-300"}`}>
-                                <span className="text-[10px] font-black">B</span>
-                              </div>
-                            ) : null}
-                          </td>
-                          <td className="px-1 py-1.5 text-center border-b border-slate-100">
-                            {isGradable && !isDeleted ? (
-                              <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${item.hasil_mending_original === "BS" ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm" : "border-slate-200 bg-slate-50 text-slate-300"}`}>
-                                <span className="text-[10px] font-black">BS</span>
-                              </div>
-                            ) : null}
-                          </td>
+                          {(() => {
+                            const activeGrade =
+                              isEditMode && editGrades[detail.id]
+                                ? editGrades[detail.id]
+                                : item.hasil_mending_original;
+                            return (
+                              <>
+                                <td className="px-1 py-1.5 text-center border-r border-slate-100 border-b border-slate-100">
+                                  {isGradable && !isDeleted ? (
+                                    isEditMode ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditGrades((prev) => ({ ...prev, [detail.id]: "A" }))}
+                                        className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border transition-all cursor-pointer active:scale-95 ${activeGrade === "A" ? "border-emerald-500 bg-emerald-100 text-emerald-700 shadow-sm ring-2 ring-emerald-400/40" : "border-slate-200 bg-slate-50 text-slate-300 hover:border-emerald-300"}`}
+                                        title="Set Grade A"
+                                      >
+                                        <CheckCircle className="w-3.5 h-3.5" />
+                                      </button>
+                                    ) : (
+                                      <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${activeGrade === "A" ? "border-emerald-500 bg-emerald-100 text-emerald-700 shadow-sm" : "border-slate-200 bg-slate-50 text-slate-300"}`}>
+                                        <CheckCircle className="w-3.5 h-3.5" />
+                                      </div>
+                                    )
+                                  ) : null}
+                                </td>
+                                <td className="px-1 py-1.5 text-center border-r border-slate-100 border-b border-slate-100">
+                                  {isGradable && !isDeleted ? (
+                                    isEditMode ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditGrades((prev) => ({ ...prev, [detail.id]: "B" }))}
+                                        className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border transition-all cursor-pointer active:scale-95 ${activeGrade === "B" ? "border-amber-500 bg-amber-100 text-amber-700 shadow-sm ring-2 ring-amber-400/40" : "border-slate-200 bg-slate-50 text-slate-300 hover:border-amber-300"}`}
+                                        title="Set Grade B"
+                                      >
+                                        <span className="text-[10px] font-black">B</span>
+                                      </button>
+                                    ) : (
+                                      <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${activeGrade === "B" ? "border-amber-500 bg-amber-100 text-amber-700 shadow-sm" : "border-slate-200 bg-slate-50 text-slate-300"}`}>
+                                        <span className="text-[10px] font-black">B</span>
+                                      </div>
+                                    )
+                                  ) : null}
+                                </td>
+                                <td className="px-1 py-1.5 text-center border-b border-slate-100">
+                                  {isGradable && !isDeleted ? (
+                                    isEditMode ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditGrades((prev) => ({ ...prev, [detail.id]: "BS" }))}
+                                        className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border transition-all cursor-pointer active:scale-95 ${activeGrade === "BS" ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm ring-2 ring-rose-400/40" : "border-slate-200 bg-slate-50 text-slate-300 hover:border-rose-300"}`}
+                                        title="Set Grade BS"
+                                      >
+                                        <span className="text-[10px] font-black">BS</span>
+                                      </button>
+                                    ) : (
+                                      <div className={`w-6 h-6 mx-auto flex items-center justify-center rounded-md border ${activeGrade === "BS" ? "border-rose-500 bg-rose-100 text-rose-700 shadow-sm" : "border-slate-200 bg-slate-50 text-slate-300"}`}>
+                                        <span className="text-[10px] font-black">BS</span>
+                                      </div>
+                                    )
+                                  ) : null}
+                                </td>
+                              </>
+                            );
+                          })()}
                         </tr>
                       );
                     });

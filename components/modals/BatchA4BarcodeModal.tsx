@@ -69,14 +69,14 @@ const GRID_PRESETS: Record<GridPresetKey, GridPresetConfig> = {
   },
   "a5-split": {
     key: "a5-split",
-    label: "A5 Sobek 2× (Arsip + Cust)",
+    label: "A5 Potret 90° + Sobek QR",
     paperSize: "A5",
     orientation: "portrait",
     perPage: 1,
     cols: 1,
-    rows: 2,
-    sizeHint: "~14,0 × 9,9 cm × 2 • Sobek Arsip & Customer",
-    previewQrSize: 136,
+    rows: 1,
+    sizeHint: "Kertas A5 berdiri putar 90° • Label utama + sobekan QR",
+    previewQrSize: 138,
   },
   "a5-portrait": {
     key: "a5-portrait",
@@ -346,11 +346,18 @@ export default function BatchA4BarcodeModal({
         if (isA5Split) {
           const item = pageItems[0];
           if (!item) return "";
+          const qrSvg = svgMap.get(item.key) || "";
           return `
             <div class="a4-page preset-a5-split ${pageIdx < pages.length - 1 ? "page-break" : ""}">
-              <div class="cell">${renderCardHtml(item)}</div>
-              <div class="tear-line"></div>
-              <div class="cell">${renderCardHtml(item)}</div>
+              <div class="cell">
+                <div class="split-sheet">
+                  <div class="split-main">${renderCardHtml(item)}</div>
+                  <div class="tear-line-vertical"></div>
+                  <div class="split-stub">
+                    <div class="stub-qr-box">${qrSvg}</div>
+                  </div>
+                </div>
+              </div>
             </div>
           `;
         }
@@ -381,7 +388,7 @@ export default function BatchA4BarcodeModal({
           <style>
             @page {
               size: ${preset.paperSize} ${preset.orientation};
-              margin: ${isA5Split ? "4mm" : isA5 ? "6mm" : "8mm"};
+              margin: ${isA5 ? "6mm" : "8mm"};
             }
             * {
               box-sizing: border-box;
@@ -396,25 +403,21 @@ export default function BatchA4BarcodeModal({
               print-color-adjust: exact !important;
             }
             .a4-page {
-              width: ${isA5Split
-        ? "140mm"
-        : isA5Portrait
-          ? "136mm"
-          : isA5
-            ? "198mm"
-            : preset.orientation === "landscape"
-              ? "280mm"
-              : "194mm"
+              width: ${isA5Portrait || isA5Split
+        ? "136mm"
+        : isA5
+          ? "198mm"
+          : preset.orientation === "landscape"
+            ? "280mm"
+            : "194mm"
       };
-              height: ${isA5Split
-        ? "201mm"
-        : isA5Portrait
-          ? "197mm"
-          : isA5
-            ? "135mm"
-            : preset.orientation === "landscape"
-              ? "193mm"
-              : "280mm"
+              height: ${isA5Portrait || isA5Split
+        ? "197mm"
+        : isA5
+          ? "135mm"
+          : preset.orientation === "landscape"
+            ? "193mm"
+            : "280mm"
       };
               display: grid;
               gap: 0;
@@ -724,98 +727,160 @@ export default function BatchA4BarcodeModal({
               padding-top: 2mm;
             }
 
-            /* ── Preset A5 Sobek 2x (Arsip + Customer pada 1 lembar A5 Potret — ~14,0 × 9,9 cm × 2) ── */
-            .preset-a5-split .tear-line {
-              height: 3mm;
-              margin: 0;
+            /* ── Preset A5 Potret 90° + Sobek QR (Label Utama + Garis Potong + Sobekan QR) ── */
+            .preset-a5-split {
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              overflow: hidden;
             }
             .preset-a5-split .cell {
               border: none;
               padding: 0;
+              width: 136mm;
+              height: 197mm;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              overflow: visible;
+            }
+            .preset-a5-split .split-sheet {
+              width: 197mm;
+              height: 136mm;
+              flex-shrink: 0;
+              transform: rotate(90deg);
+              transform-origin: center center;
+              display: flex;
+              flex-direction: row;
+              align-items: stretch;
+              gap: 0;
+            }
+            .preset-a5-split .split-main {
+              flex: 1;
+              min-width: 0;
+              height: 100%;
+              display: flex;
+            }
+            .preset-a5-split .tear-line-vertical {
+              width: 10mm;
+              flex-shrink: 0;
+              position: relative;
+            }
+            .preset-a5-split .tear-line-vertical::before {
+              content: "";
+              position: absolute;
+              top: 0;
+              bottom: 0;
+              left: 50%;
+              border-left: 1.5pt dashed #475569;
+            }
+            .preset-a5-split .split-stub {
+              width: 60mm;
+              flex-shrink: 0;
+              height: 100%;
+              border: 2pt solid #0f172a;
+              border-radius: 4mm;
+              background: #ffffff;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              padding: 3mm;
+            }
+            .preset-a5-split .stub-qr-box {
+              width: 55mm;
+              height: 55mm;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+            }
+            .preset-a5-split .stub-qr-box svg {
+              width: 54mm;
+              height: 54mm;
             }
             .preset-a5-split .card {
-              padding: 3.5mm 4.5mm;
+              padding: 4.5mm 5.5mm;
               border-width: 2pt;
-              border-radius: 3.5mm;
+              border-radius: 4mm;
             }
             .preset-a5-split .card-header {
-              padding-bottom: 2mm;
+              padding-bottom: 2.5mm;
               border-bottom-width: 1.5pt;
             }
             .preset-a5-split .brand-logo {
-              height: 9.5mm;
+              height: 10.5mm;
             }
             .preset-a5-split .mc-badge {
-              font-size: 13pt;
-              padding: 1mm 3.5mm;
+              font-size: 13.5pt;
+              padding: 1.2mm 3.8mm;
               border-width: 1.5pt;
             }
             .preset-a5-split .card-body {
               flex-direction: row;
-              align-items: stretch;
+              align-items: center;
               gap: 5mm;
-              padding: 2.5mm 0 0.5mm;
+              padding: 3mm 0;
             }
             .preset-a5-split .left-col {
-              justify-content: space-between;
-              gap: 2.5mm;
+              justify-content: center;
+              gap: 3.5mm;
             }
             .preset-a5-split .qr-box {
-              width: 47mm;
-              height: 47mm;
+              width: 46mm;
+              height: 46mm;
               padding: 1.5mm;
             }
             .preset-a5-split .qr-box svg {
-              width: 43.5mm;
-              height: 43.5mm;
+              width: 43mm;
+              height: 43mm;
             }
             .preset-a5-split .grade-box {
-              width: 47mm;
-              flex: 1;
-              border-width: 1.8pt;
+              width: 46mm;
+              flex: none;
+              border-width: 2pt;
               border-radius: 2.5mm;
             }
             .preset-a5-split .grade-lbl {
-              font-size: 9pt;
+              font-size: 9.5pt;
               letter-spacing: 1px;
-              padding: 1mm 1.5mm;
+              padding: 1.2mm 1.5mm;
             }
             .preset-a5-split .grade-val {
-              flex: 1;
-              min-height: 14mm;
-              height: auto;
-              font-size: 22pt;
+              flex: none;
+              height: 22mm;
+              min-height: 22mm;
+              font-size: 24pt;
             }
             .preset-a5-split .info-col {
-              justify-content: space-between;
-              gap: 0.8mm;
+              justify-content: center;
+              gap: 2.2mm;
             }
             .preset-a5-split .row {
               flex-direction: row;
               justify-content: space-between;
               align-items: baseline;
               border-bottom: 0.6pt dotted #cbd5e1;
-              padding-bottom: 0.9mm;
+              padding-bottom: 1.2mm;
             }
             .preset-a5-split .lbl {
-              font-size: 9pt;
+              font-size: 9.5pt;
             }
             .preset-a5-split .val {
-              font-size: 10pt;
+              font-size: 10.5pt;
               text-align: right;
             }
             .preset-a5-split .grade-breakdown {
-              margin-top: 1.2mm;
-              border-width: 1.4pt;
-              border-radius: 2mm;
+              margin-top: 2.5mm;
+              border-width: 1.6pt;
+              border-radius: 2.5mm;
             }
             .preset-a5-split .gb-hdr {
-              font-size: 7.8pt;
-              padding: 0.7mm 1mm;
+              font-size: 9.5pt;
+              padding: 1.4mm 1mm;
             }
             .preset-a5-split .gb-val {
-              height: 8mm;
-              font-size: 10.5pt;
+              height: 15mm;
+              font-size: 13pt;
             }
 
             /* ── Preset 1x2 (2 label / A4), A5 Lanskap, & A5 Potret (diputar 90°) ── */
@@ -1140,7 +1205,7 @@ export default function BatchA4BarcodeModal({
           {pages.map((pageItems, pageIdx) => (
             <div key={pageIdx} className="space-y-2">
               <div
-                className={`flex items-center justify-between mx-auto px-1 ${preset.orientation === "landscape" || isA5Portrait
+                className={`flex items-center justify-between mx-auto px-1 ${preset.orientation === "landscape" || isA5Portrait || isA5Split
                     ? "max-w-[780px]"
                     : "max-w-[680px]"
                   }`}
@@ -1148,7 +1213,7 @@ export default function BatchA4BarcodeModal({
                 <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
                   Lembar {preset.paperSize}{" "}
                   {isA5Split
-                    ? "Potret (Sobek 2×: Arsip & Customer)"
+                    ? "Potret (Putar 90° + Sobek QR)"
                     : isA5Portrait
                       ? "Potret (Putar 90° saat cetak)"
                       : preset.orientation === "landscape"
@@ -1158,18 +1223,16 @@ export default function BatchA4BarcodeModal({
                 </span>
                 <span className="text-[11px] font-semibold text-slate-400">
                   {isA5Split
-                    ? `2 sobekan / lembar (${preset.sizeHint})`
+                    ? `1 label utama + 1 sobekan QR (${preset.sizeHint})`
                     : `${pageItems.filter(Boolean).length} / ${preset.perPage} slot terisi (${preset.sizeHint})`}
                 </span>
               </div>
 
               {/* Simulated Sheet */}
               <div
-                className={`mx-auto bg-white shadow-md border border-slate-300 rounded-xl p-3 sm:p-4 ${isA5Split
-                    ? "max-w-[540px]"
-                    : preset.orientation === "landscape" || isA5Portrait
-                      ? "max-w-[780px]"
-                      : "max-w-[680px]"
+                className={`mx-auto bg-white shadow-md border border-slate-300 rounded-xl p-3 sm:p-4 ${preset.orientation === "landscape" || isA5Portrait || isA5Split
+                    ? "max-w-[780px]"
+                    : "max-w-[680px]"
                   }`}
               >
                 <div
@@ -1178,13 +1241,7 @@ export default function BatchA4BarcodeModal({
                       : "grid-cols-1 sm:grid-cols-2"
                     }`}
                 >
-                  {(isA5Split && pageItems[0]
-                    ? [
-                        { item: pageItems[0], copyTag: "ARSIP" as const },
-                        { item: pageItems[0], copyTag: "CUSTOMER" as const },
-                      ]
-                    : pageItems.map((it) => ({ item: it, copyTag: undefined }))
-                  ).map(({ item, copyTag }, slotIdx) =>
+                  {pageItems.map((item, slotIdx) =>
                     !item ? (
                       <div
                         key={`empty-${pageIdx}-${slotIdx}`}
@@ -1193,25 +1250,24 @@ export default function BatchA4BarcodeModal({
                         Slot Kosong
                       </div>
                     ) : (
-                      <React.Fragment key={`${item.key}-${copyTag || slotIdx}`}>
-                        {isA5Split && slotIdx === 1 && (
-                          <div className="my-2.5 w-full border-t-2 border-dashed border-slate-400" />
-                        )}
-                        <div
-                          className={
-                            isA5
+                      <div
+                        key={`${item.key}-${slotIdx}`}
+                        className={
+                          isA5Split
+                            ? "p-0 flex flex-row items-stretch gap-0"
+                            : isA5
                               ? "p-0 flex"
                               : "border border-dashed border-slate-300 p-2 sm:p-2.5 flex"
-                          }
+                        }
+                      >
+                        <div
+                          className={`flex-1 min-w-0 border-2 border-slate-900 rounded-xl flex flex-col justify-between bg-white ${isLargeCard
+                              ? "p-4 sm:p-5 gap-3"
+                              : gridPreset === "2x2" || isA5Split
+                                ? "p-3 sm:p-4 gap-2.5"
+                                : "p-2.5 gap-2"
+                            }`}
                         >
-                          <div
-                            className={`w-full border-2 border-slate-900 rounded-xl flex flex-col justify-between bg-white ${isLargeCard
-                                ? "p-4 sm:p-5 gap-3"
-                                : gridPreset === "2x2" || isA5Split
-                                  ? "p-3 sm:p-3.5 gap-2.5"
-                                  : "p-2.5 gap-2"
-                              }`}
-                          >
                             {/* Card Header */}
                             <div className="flex items-center justify-between border-b-2 border-slate-900 pb-1.5 gap-2">
                               <img
@@ -1248,7 +1304,7 @@ export default function BatchA4BarcodeModal({
                                 }`}
                             >
                               <div
-                                className={`shrink-0 flex flex-col items-center ${isA5Split ? "justify-between gap-2" : "gap-1.5"}`}
+                                className={`shrink-0 flex flex-col items-center gap-2`}
                               >
                                 <div
                                   data-qr-key={slotIdx === 0 || !isA5Split ? item.key : undefined}
@@ -1262,7 +1318,7 @@ export default function BatchA4BarcodeModal({
                                   />
                                 </div>
                                 <div
-                                  className={`w-full border-2 border-slate-900 overflow-hidden flex flex-col bg-white ${isA5Split ? "flex-1 rounded-xl" : isLargeCard
+                                  className={`w-full border-2 border-slate-900 overflow-hidden flex flex-col bg-white ${isLargeCard || isA5Split
                                       ? "rounded-xl"
                                       : "rounded-lg"
                                     }`}
@@ -1361,11 +1417,13 @@ export default function BatchA4BarcodeModal({
                                           {g.label}
                                         </div>
                                         <div
-                                          className={`flex items-center justify-center font-black text-slate-900 ${isLargeCard || isA5Split
-                                              ? "h-7 text-sm"
-                                              : gridPreset === "2x2"
-                                                ? "h-5 text-xs"
-                                                : "h-4 text-[10px]"
+                                          className={`flex items-center justify-center font-black text-slate-900 ${isA5Split
+                                              ? "h-10 text-base"
+                                              : isLargeCard
+                                                ? "h-7 text-sm"
+                                                : gridPreset === "2x2"
+                                                  ? "h-5 text-xs"
+                                                  : "h-4 text-[10px]"
                                             }`}
                                         >
                                           {g.val || "\u00A0"}
@@ -1391,9 +1449,24 @@ export default function BatchA4BarcodeModal({
                               </a>
                             </div>
                           </div>
+
+                          {isA5Split && (
+                            <>
+                              <div className="w-8 sm:w-10 shrink-0 flex items-stretch justify-center">
+                                <div className="border-l-2 border-dashed border-slate-400 h-full" />
+                              </div>
+                              <div className="w-[205px] sm:w-[235px] shrink-0 border-2 border-slate-900 rounded-xl bg-white flex items-center justify-center p-3.5">
+                                <QRCodeSVG
+                                  value={item.qrTrackingUrl}
+                                  size={195}
+                                  level="M"
+                                  includeMargin={false}
+                                />
+                              </div>
+                            </>
+                          )}
                         </div>
-                      </React.Fragment>
-                    ))}
+                      ))}
                 </div>
               </div>
             </div>

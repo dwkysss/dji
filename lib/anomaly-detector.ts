@@ -491,19 +491,36 @@ export async function scanProductionAnomalies(options?: {
         }
 
         // Cek kesinambungan counter meter antar baris berurutan (gap / counter terbalik karena salah jam)
-        const meterRowsWithRange = sorted.filter(
-          (r) =>
-            r.panel_no === "METERAN" &&
-            parseNum(r.meter_awal) !== null &&
-            parseNum(r.meter_akhir) !== null
-        );
+        // Gunakan tie-breaker meter_awal/meter_akhir untuk baris pada menit yang sama (<= 2 menit)
+        // agar dua input cepat di jam yang sama (misal 07:09: 158->243 dan 243->244) tidak tertukar urutannya.
+        const isCountdownMc = mc.startsWith("T");
+        const meterRowsWithRange = sorted
+          .filter(
+            (r) =>
+              r.panel_no === "METERAN" &&
+              parseNum(r.meter_awal) !== null &&
+              parseNum(r.meter_akhir) !== null
+          )
+          .sort((a, b) => {
+            const tA = a.tanggal_jam ? parseAsWibDate(a.tanggal_jam).getTime() : 0;
+            const tB = b.tanggal_jam ? parseAsWibDate(b.tanggal_jam).getTime() : 0;
+            if (Math.abs(tA - tB) <= 2 * 60 * 1000) {
+              const sA = Number(a.meter_awal);
+              const sB = Number(b.meter_awal);
+              if (sA !== sB) return isCountdownMc ? sB - sA : sA - sB;
+              const eA = Number(a.meter_akhir);
+              const eB = Number(b.meter_akhir);
+              if (eA !== eB) return isCountdownMc ? eB - eA : eA - eB;
+            }
+            return tA - tB;
+          });
         for (let i = 1; i < meterRowsWithRange.length; i++) {
           const prev = meterRowsWithRange[i - 1];
           const cur = meterRowsWithRange[i];
           const prevEnd = Number(prev.meter_akhir);
           const curStart = Number(cur.meter_awal);
           if (curStart !== prevEnd) {
-            const diff = curStart - prevEnd;
+            const diff = isCountdownMc ? prevEnd - curStart : curStart - prevEnd;
             const curDate = cur.tanggal_jam ? getShiftDate(cur.tanggal_jam) : (cur.tgl || todayOp);
             const curOp = getOpName(cur);
             const curGrp = getGroupCode(cur);

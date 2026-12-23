@@ -94,9 +94,9 @@ const getActualMeter = (item: any, h: any) => {
       if (!isNaN(parsed)) return parsed;
     }
   }
-  const isIstirahat = (!!item.keterangan_cacat?.toUpperCase().includes("ISTIRAHAT") || 
-                       !!item.kategori_masalah?.toUpperCase().includes("ISTIRAHAT")) && 
-                      !item.kategori_masalah && !item.detail_masalah;
+  const isIstirahat = (!!item.keterangan_cacat?.toUpperCase().includes("ISTIRAHAT") ||
+    !!item.kategori_masalah?.toUpperCase().includes("ISTIRAHAT")) &&
+    !item.kategori_masalah && !item.detail_masalah;
   const isFinishReport = h.meter_akhir !== null && h.meter_akhir !== undefined && String(h.meter_akhir).trim() !== "";
   if ((isIstirahat || isFinishReport) && (h.meter_akhir || h.meter_awal)) {
     const clean = cleanMeterVal(h.meter_akhir || h.meter_awal);
@@ -303,7 +303,7 @@ export default function MendingPage() {
       try {
         localStorage.removeItem(`dji_mending_draft_${activeMendingPcs.nomor_mc}_${activeMendingPcs.potongan_ke}_${activeMendingPcs.pcs_index}`);
         localStorage.removeItem("dji_mending_active_session");
-      } catch (e) {}
+      } catch (e) { }
     }
     setActiveMendingPcs(null);
     setFullActiveMendingDetails([]);
@@ -320,7 +320,7 @@ export default function MendingPage() {
       try {
         const key = `dji_mending_draft_${activeMendingPcs.nomor_mc}_${activeMendingPcs.potongan_ke}_${activeMendingPcs.pcs_index}`;
         localStorage.setItem(key, JSON.stringify(selections));
-      } catch (e) {}
+      } catch (e) { }
     }
   }, [selections, activeMendingPcs]);
 
@@ -329,7 +329,7 @@ export default function MendingPage() {
     if (activeMendingPcs) {
       try {
         localStorage.setItem("dji_mending_active_session", JSON.stringify(activeMendingPcs));
-      } catch (e) {}
+      } catch (e) { }
     }
   }, [activeMendingPcs]);
 
@@ -507,7 +507,7 @@ export default function MendingPage() {
     if (defectKategori.length === 0) { setDefectError("Pilih minimal 1 Kategori Masalah."); return; }
     const missingDetails = defectKategori.some((cat) => !defectDetailMap[cat] || defectDetailMap[cat].length === 0);
     if (missingDetails) { setDefectError("Wajib memilih Detail Masalah untuk setiap Kategori yang dicentang."); return; }
-    
+
     const meteranHeaderId = detailsToDisplay.length > 0 ? (detailsToDisplay[0]?.header_id || detailsToDisplay[0]?.production_headers?.id) : null;
     if (!meteranHeaderId) { setDefectError("Tidak ditemukan header ID untuk batch ini."); return; }
 
@@ -622,14 +622,14 @@ export default function MendingPage() {
       if (saved) {
         try {
           setRequiredBlockDefects(JSON.parse(saved));
-        } catch (e) {}
+        } catch (e) { }
       }
       const res = await getBlockRequiredDefects();
       if (res.success && res.data) {
         setRequiredBlockDefects(res.data);
         try {
           localStorage.setItem("dji_required_block_defects", JSON.stringify(res.data));
-        } catch (e) {}
+        } catch (e) { }
       }
     };
     loadRequiredDefects();
@@ -706,7 +706,7 @@ export default function MendingPage() {
       if (savedActive) {
         activeSessionToRestore = JSON.parse(savedActive);
       }
-    } catch (e) {}
+    } catch (e) { }
 
     handleSearch(searchStartDate, searchEndDate, !!activeSessionToRestore).then(() => {
       if (activeSessionToRestore?.nomor_mc && activeSessionToRestore?.design_id && activeSessionToRestore?.potongan_ke) {
@@ -874,7 +874,7 @@ export default function MendingPage() {
     const res = await getMendingDetailsByGroup(mc, des, pot, pcs);
     if (res.success && res.data) {
       setFullActiveMendingDetails(res.data);
-      
+
       setSelections((prev) => {
         const next = initSelections ? {} : { ...prev };
         res.data.forEach((item: any) => {
@@ -893,13 +893,13 @@ export default function MendingPage() {
     setActiveMendingPcs(activeObj);
     try {
       localStorage.setItem("dji_mending_active_session", JSON.stringify(activeObj));
-    } catch (e) {}
+    } catch (e) { }
 
     let savedDraft: Record<string, string> = {};
     try {
       const raw = localStorage.getItem(`dji_mending_draft_${nomor_mc}_${potongan_ke}_${pcsKey}`);
       if (raw) savedDraft = JSON.parse(raw);
-    } catch (e) {}
+    } catch (e) { }
 
     const now = new Date();
     setNowMs(now.getTime());
@@ -965,7 +965,7 @@ export default function MendingPage() {
 
   const detailsToDisplay = React.useMemo(() => {
     if (!fullActiveMendingDetails) return [];
-    
+
     return [...fullActiveMendingDetails].sort((a: any, b: any) => {
       const hA = a.production_headers || {};
       const hB = b.production_headers || {};
@@ -981,15 +981,15 @@ export default function MendingPage() {
         // Dalam sesi operator yang sama, urutkan berdasarkan meter_kain
         // Baris ISTIRAHAT / FINISH tanpa meter_kain diletakkan di akhir grup
         const isSpecialA = ((!!a.keterangan_cacat?.toUpperCase().includes("ISTIRAHAT") || !!a.kategori_masalah?.toUpperCase().includes("ISTIRAHAT"))
-              && !a.kategori_masalah && !a.detail_masalah)
+          && !a.kategori_masalah && !a.detail_masalah)
           || (hA.meter_akhir !== null && hA.meter_akhir !== undefined
-              && String(hA.meter_akhir).trim() !== ""
-              && (a.meter_kain === null || a.meter_kain === undefined));
+            && String(hA.meter_akhir).trim() !== ""
+            && (a.meter_kain === null || a.meter_kain === undefined));
         const isSpecialB = ((!!b.keterangan_cacat?.toUpperCase().includes("ISTIRAHAT") || !!b.kategori_masalah?.toUpperCase().includes("ISTIRAHAT"))
-              && !b.kategori_masalah && !b.detail_masalah)
+          && !b.kategori_masalah && !b.detail_masalah)
           || (hB.meter_akhir !== null && hB.meter_akhir !== undefined
-              && String(hB.meter_akhir).trim() !== ""
-              && (b.meter_kain === null || b.meter_kain === undefined));
+            && String(hB.meter_akhir).trim() !== ""
+            && (b.meter_kain === null || b.meter_kain === undefined));
 
         if (isSpecialA && !isSpecialB) return 1;
         if (!isSpecialA && isSpecialB) return -1;
@@ -1062,7 +1062,7 @@ export default function MendingPage() {
         let displayDetail = item.detail_masalah || "";
         let displayKeterangan = item.keterangan_cacat || "";
         let oprStr = opr;
-        
+
         if (displayKeterangan.includes("ISTIRAHAT") || !!extractedBackupOp) {
           oprStr = "Istirahat";
           displayKeterangan = displayKeterangan.replace(/\[?(SEBELUM|LAPORAN)?\s*ISTIRAHAT\]?/gi, "").trim();
@@ -1084,7 +1084,7 @@ export default function MendingPage() {
         let cacatLines: string[] = [];
         const katsRaw = item.kategori_masalah;
         const kats = katsRaw ? (Array.isArray(katsRaw) ? katsRaw : katsRaw.split(",").map((s: string) => s.trim())) : [];
-        
+
         if (isSisa) {
           cacatLines = [isBsAwal ? "Sisa Awal Potongan" : "Sisa Akhir Potongan"];
         } else {
@@ -1280,32 +1280,46 @@ export default function MendingPage() {
         lastOpr = opr;
 
         let hasRealDefects = false;
-        const isBsPanel = String(item.production_headers?.panel_no || "").toUpperCase().includes("AWAL") || 
-                          String(item.production_headers?.panel_no || "").toUpperCase().includes("AKHIR") || 
-                          String(item.production_headers?.panel_no || "").includes("(BS)") || 
-                          (!isMeteranBatch && !isPanelGagalCacatAja(item) && item.jml_hasil_produksi === 0) || 
-                          item.status_inspeksi === "BS";
-        if (isBsPanel) {
+        const isBsPanel = String(item.production_headers?.panel_no || "").toUpperCase().includes("AWAL") ||
+          String(item.production_headers?.panel_no || "").toUpperCase().includes("AKHIR") ||
+          String(item.production_headers?.panel_no || "").includes("(BS)") ||
+          (!isMeteranBatch && !isPanelGagalCacatAja(item) && item.jml_hasil_produksi === 0) ||
+          item.status_inspeksi === "BS";
+        const isInsertedByQc =
+          !!item.is_inserted_qc ||
+          !!item.keterangan_cacat?.includes("[TAMBAHAN QC]") ||
+          String(item.production_headers?.panel_no || "").toUpperCase().includes("QC");
+        if (isBsPanel && !isInsertedByQc) {
           hasRealDefects = true;
-        } else if (item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
+        } else if (!isInsertedByQc && item.production_defects && Array.isArray(item.production_defects) && item.production_defects.length > 0) {
           hasRealDefects = item.production_defects.some((d: any) => {
             const k = (d.kategori || "").toUpperCase().trim();
             const det = (d.detail || "").toUpperCase().trim();
+            if (det.includes("[QC]") || d.is_qc) return false;
             if (k.includes("ISTIRAHAT") || det.includes("ISTIRAHAT")) return false;
             if (det.includes("GAGAL CACAT") || k === "G") return false;
             return true;
           });
-        } else {
-          const katStr = (item.kategori_masalah || "").toUpperCase().trim();
-          const detStr = (item.detail_masalah || "").toUpperCase().trim();
-          if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+        } else if (!isInsertedByQc) {
+          const nonQcDetailParts = String(item.detail_masalah || "")
+            .split(/[,|]/)
+            .map((s) => s.trim())
+            .filter((s) => {
+              if (!s) return false;
+              const u = s.toUpperCase();
+              if (u.includes("[QC]") || u.includes("[TAMBAHAN QC]") || u.includes("[TAMBAHAN MENDING]")) return false;
+              if (u.includes("ISTIRAHAT") || u.includes("START") || u.includes("FINISH") || u.includes("GAGAL CACAT")) return false;
+              return true;
+            });
+          if (nonQcDetailParts.length > 0) {
             hasRealDefects = true;
-          }
-          if (detStr && !detStr.includes("ISTIRAHAT") && !detStr.includes("START") && !detStr.includes("FINISH") && !detStr.includes("GAGAL CACAT")) {
-            hasRealDefects = true;
+          } else if (!hasTambahanQC) {
+            const katStr = (item.kategori_masalah || "").toUpperCase().trim();
+            if (katStr && katStr !== "G" && !katStr.includes("ISTIRAHAT") && !katStr.includes("GAGAL CACAT")) {
+              hasRealDefects = true;
+            }
           }
         }
-        if (hasTambahanQC) hasRealDefects = true;
 
         const isGagalCacatOnly = (
           (item.detail_masalah || "").toUpperCase().includes("GAGAL CACAT") ||
@@ -1349,7 +1363,7 @@ export default function MendingPage() {
 
         if (nextOprStr === null || nextOprStr !== operatorStr) {
           if (currentOpCount > 0) {
-            const [prevGrp, prevOpr] = operatorStr.includes(") ") 
+            const [prevGrp, prevOpr] = operatorStr.includes(") ")
               ? [operatorStr.match(/\(([^)]+)\)/)?.[1] || "", operatorStr.replace(/^\([^)]+\)\s*/, "")]
               : ["", operatorStr];
 
@@ -1407,7 +1421,7 @@ export default function MendingPage() {
         const totalMeter = currentOpStartMeter !== null && currentOpLastMeter !== null
           ? Math.abs(currentOpLastMeter - currentOpStartMeter)
           : null;
-        const [prevGrp, prevOpr] = lastOprString.includes(") ") 
+        const [prevGrp, prevOpr] = lastOprString.includes(") ")
           ? [lastOprString.match(/\(([^)]+)\)/)?.[1] || "", lastOprString.replace(/^\([^)]+\)\s*/, "")]
           : ["", lastOprString];
 
@@ -1482,7 +1496,7 @@ export default function MendingPage() {
       let cacatLines: string[] = [];
       const katsRaw = item.kategori_masalah;
       const kats = katsRaw ? (Array.isArray(katsRaw) ? katsRaw : katsRaw.split(",").map((s: string) => s.trim())) : [];
-      
+
       const pushDetailsForCat = (k: string, d: string) => {
         if (!d) {
           if (k && k !== "Unknown") cacatLines.push(k);
@@ -1521,7 +1535,7 @@ export default function MendingPage() {
         }
       };
 
-      const cleanDetail = item.detail_masalah 
+      const cleanDetail = item.detail_masalah
         ? item.detail_masalah.replace(/\(Titik:\s*[A-Za-z0-9\s.\-]+\)/gi, "").replace(/\|\s*$/, "").replace(/,\s*$/, "").trim()
         : "";
 
@@ -1640,7 +1654,7 @@ export default function MendingPage() {
           }
         }
       }
-      
+
       if (meterDisplay === "-") {
         if ((isIstirahat || isFinishReport) && (h.meter_akhir || h.meter_awal)) {
           meterDisplay = cleanMeterVal(h.meter_akhir || h.meter_awal);
@@ -1667,8 +1681,8 @@ export default function MendingPage() {
         const startMeter = opExplicitStartMeter !== null
           ? opExplicitStartMeter
           : (prevOperatorLastMeter !== null
-              ? String(prevOperatorLastMeter)
-              : (h.meter_awal !== undefined && h.meter_awal !== null ? cleanMeterVal(h.meter_awal) : "0"));
+            ? String(prevOperatorLastMeter)
+            : (h.meter_awal !== undefined && h.meter_awal !== null ? cleanMeterVal(h.meter_awal) : "0"));
 
         items.push({
           id: `start-${idx}-${Math.random()}`,
@@ -1789,7 +1803,7 @@ export default function MendingPage() {
 
     if (items.length > 0 && currentOpStartMeter !== null && currentOpLastMeter !== null) {
       const totalMeter = Math.abs(currentOpLastMeter - currentOpStartMeter);
-      const [lastGrp, lastOprOnly] = lastOprString.includes(") ") 
+      const [lastGrp, lastOprOnly] = lastOprString.includes(") ")
         ? [lastOprString.match(/\(([^)]+)\)/)?.[1] || "", lastOprString.replace(/^\([^)]+\)\s*/, "")]
         : ["", lastOprString];
 
@@ -2015,7 +2029,7 @@ export default function MendingPage() {
               await fetchActiveSessions();
               try {
                 localStorage.removeItem("dji_mending_active_session");
-              } catch (e) {}
+              } catch (e) { }
             }
             setActiveMendingPcs(null);
           }}
@@ -2250,7 +2264,7 @@ export default function MendingPage() {
               <p className="text-sm text-slate-500 mb-6 max-w-sm">
                 PCS ini tidak memiliki catatan masalah dari proses QC. Anda dapat langsung menyelesaikan mending.
               </p>
-              
+
               <button
                 onClick={() => {
                   handleSelectGrade(detailsToDisplay[0].id, "A");
@@ -2382,7 +2396,7 @@ export default function MendingPage() {
             </>
           )}
         </div>
-        
+
         {/* Cancel Mending Confirmation Modal */}
         {isCancelConfirmOpen && (
           <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fadeIn">
@@ -2430,7 +2444,7 @@ export default function MendingPage() {
                 try {
                   localStorage.removeItem(`dji_mending_draft_${activeMendingPcs.nomor_mc}_${activeMendingPcs.potongan_ke}_${activeMendingPcs.pcs_index}`);
                   localStorage.removeItem("dji_mending_active_session");
-                } catch (e) {}
+                } catch (e) { }
               }
               setActiveMendingPcs(null);
               handleSearch(searchTanggal);
@@ -2474,7 +2488,7 @@ export default function MendingPage() {
             }}
           />
         )}
-        
+
         <ProductionDetailModal
           isOpen={detailModalOpen}
           onClose={() => setDetailModalOpen(false)}
@@ -2482,7 +2496,7 @@ export default function MendingPage() {
           isLoading={isDetailLoading}
           hideEdit={true}
         />
-        
+
         {isDefectModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
@@ -2511,11 +2525,10 @@ export default function MendingPage() {
                       setDefectInputMode("single");
                       setDefectError(null);
                     }}
-                    className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      defectInputMode === "single"
+                    className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${defectInputMode === "single"
                         ? "bg-white text-slate-800 shadow-sm"
                         : "text-slate-500 hover:text-slate-700"
-                    }`}
+                      }`}
                   >
                     <MapPin className="w-3.5 h-3.5 text-rose-500" />
                     Titik Tunggal (1 Meter)
@@ -2526,11 +2539,10 @@ export default function MendingPage() {
                       setDefectInputMode("range");
                       setDefectError(null);
                     }}
-                    className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      defectInputMode === "range"
+                    className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${defectInputMode === "range"
                         ? "bg-white text-rose-600 shadow-sm"
                         : "text-slate-500 hover:text-slate-700"
-                    }`}
+                      }`}
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 text-rose-500" />
                     Rentang Panjang (Meter Awal - Akhir)
@@ -2640,7 +2652,7 @@ export default function MendingPage() {
                             <div className="pl-4 pr-2 py-2 border-l-2 border-rose-200 ml-2 animate-fadeIn mt-1 flex flex-col gap-1.5">
                               <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Pilih Detail Masalah</label>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto custom-scrollbar p-1">
-                                 {(problemDetailsMap[c.id] || []).map((p) => {
+                                {(problemDetailsMap[c.id] || []).map((p) => {
                                   const currentList = defectDetailMap[c.id] || [];
                                   const isDetailChecked = currentList.includes(p);
                                   return (
@@ -2761,7 +2773,7 @@ export default function MendingPage() {
             </div>
           </div>
         )}
-        
+
         {/* Pop up modal hapus rincian */}
         <DeletePanelModal
           isOpen={!!detailToDelete}
@@ -2891,11 +2903,10 @@ export default function MendingPage() {
                       type="button"
                       disabled={isDeletingBulk}
                       onClick={() => handleBulkDelete(pendingBulkDeleteMode)}
-                      className={`flex-1 h-11 rounded-xl font-bold text-sm text-white transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-95 ${
-                        pendingBulkDeleteMode === "permanent"
+                      className={`flex-1 h-11 rounded-xl font-bold text-sm text-white transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-95 ${pendingBulkDeleteMode === "permanent"
                           ? "bg-rose-600 hover:bg-rose-700 shadow-rose-600/20"
                           : "bg-amber-600 hover:bg-amber-700 shadow-amber-600/20"
-                      }`}
+                        }`}
                     >
                       {isDeletingBulk ? (
                         <>
@@ -3135,23 +3146,22 @@ export default function MendingPage() {
                   const groupName = g.header?.groups?.nama_grup || "";
                   const timeStr = g.header?.tanggal_jam
                     ? new Date(g.header.tanggal_jam).toLocaleTimeString("id-ID", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
                     : "-";
 
                   return (
                     <div
                       key={sessionKey}
-                      className={`transition-colors ${
-                        isPausedItem
+                      className={`transition-colors ${isPausedItem
                           ? "bg-amber-50/40"
                           : isProcessingItem
-                          ? "bg-emerald-50/25"
-                          : isExpanded
-                          ? "bg-rose-50/25"
-                          : "bg-white hover:bg-slate-50/70"
-                      }`}
+                            ? "bg-emerald-50/25"
+                            : isExpanded
+                              ? "bg-rose-50/25"
+                              : "bg-white hover:bg-slate-50/70"
+                        }`}
                     >
                       {/* Baris Utama (Collapsed Summary Row) */}
                       <div
@@ -3169,17 +3179,15 @@ export default function MendingPage() {
                         {/* Kolom 1: Indikator Expand + Connected Split-Badge (Mesin | Pot.) */}
                         <div className="col-span-5 flex items-center gap-2 min-w-0">
                           <span
-                            className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border transition-all duration-200 ${
-                              isExpanded
+                            className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border transition-all duration-200 ${isExpanded
                                 ? "bg-rose-600 text-white border-rose-600 shadow-2xs"
                                 : "bg-slate-100 text-slate-500 border-slate-200/80"
-                            }`}
+                              }`}
                             title={isExpanded ? "Tutup rincian" : "Buka rincian"}
                           >
                             <ChevronDown
-                              className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                                isExpanded ? "rotate-180" : ""
-                              }`}
+                              className={`w-3.5 h-3.5 transition-transform duration-200 ${isExpanded ? "rotate-180" : ""
+                                }`}
                             />
                           </span>
 
@@ -3232,13 +3240,12 @@ export default function MendingPage() {
                                 targetPcs
                               )
                             }
-                            className={`group/btn h-8 sm:h-9 pl-1.5 pr-2 sm:pr-2.5 rounded-xl font-extrabold text-[11px] sm:text-xs transition-all duration-200 flex items-center gap-1.5 sm:gap-2 active:scale-95 border cursor-pointer whitespace-nowrap ${
-                              isPausedItem
+                            className={`group/btn h-8 sm:h-9 pl-1.5 pr-2 sm:pr-2.5 rounded-xl font-extrabold text-[11px] sm:text-xs transition-all duration-200 flex items-center gap-1.5 sm:gap-2 active:scale-95 border cursor-pointer whitespace-nowrap ${isPausedItem
                                 ? "bg-amber-50 hover:bg-amber-500 text-amber-800 hover:text-white border-amber-300 hover:border-amber-500 shadow-2xs hover:shadow-md hover:shadow-amber-500/20"
                                 : isProcessingItem
-                                ? "bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-300 hover:border-emerald-600 shadow-2xs hover:shadow-md hover:shadow-emerald-600/20"
-                                : "bg-rose-50/90 hover:bg-rose-600 text-rose-600 hover:text-white border-rose-200/90 hover:border-rose-600 shadow-2xs hover:shadow-md hover:shadow-rose-600/20"
-                            }`}
+                                  ? "bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-300 hover:border-emerald-600 shadow-2xs hover:shadow-md hover:shadow-emerald-600/20"
+                                  : "bg-rose-50/90 hover:bg-rose-600 text-rose-600 hover:text-white border-rose-200/90 hover:border-rose-600 shadow-2xs hover:shadow-md hover:shadow-rose-600/20"
+                              }`}
                           >
                             {isPausedItem ? (
                               <>
@@ -3352,8 +3359,8 @@ export default function MendingPage() {
                             {g.header?.tgl || "-"}
                           </div>
                           <div className="text-[11px] text-slate-500 font-medium mt-0.5">
-                            {g.header?.tanggal_jam 
-                              ? new Date(g.header.tanggal_jam).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) 
+                            {g.header?.tanggal_jam
+                              ? new Date(g.header.tanggal_jam).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
                               : "-"}
                           </div>
                         </td>
@@ -3411,13 +3418,12 @@ export default function MendingPage() {
                                 targetPcs
                               )
                             }
-                            className={`group/btn h-9 pl-1.5 pr-3 rounded-xl font-extrabold text-xs transition-all duration-200 flex items-center gap-2 mx-auto active:scale-95 border cursor-pointer whitespace-nowrap ${
-                              isPausedItem
+                            className={`group/btn h-9 pl-1.5 pr-3 rounded-xl font-extrabold text-xs transition-all duration-200 flex items-center gap-2 mx-auto active:scale-95 border cursor-pointer whitespace-nowrap ${isPausedItem
                                 ? "bg-amber-50 hover:bg-amber-500 text-amber-800 hover:text-white border-amber-300 hover:border-amber-500 shadow-2xs hover:shadow-md hover:shadow-amber-500/20"
                                 : isProcessingItem
-                                ? "bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-300 hover:border-emerald-600 shadow-2xs hover:shadow-md hover:shadow-emerald-600/20"
-                                : "bg-rose-50/90 hover:bg-rose-600 text-rose-600 hover:text-white border-rose-200/90 hover:border-rose-600 shadow-2xs hover:shadow-md hover:shadow-rose-600/20"
-                            }`}
+                                  ? "bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-300 hover:border-emerald-600 shadow-2xs hover:shadow-md hover:shadow-emerald-600/20"
+                                  : "bg-rose-50/90 hover:bg-rose-600 text-rose-600 hover:text-white border-rose-200/90 hover:border-rose-600 shadow-2xs hover:shadow-md hover:shadow-rose-600/20"
+                              }`}
                           >
                             {isPausedItem ? (
                               <>
@@ -3452,7 +3458,7 @@ export default function MendingPage() {
                   })}
                 </tbody>
               </table>
-            </div>        
+            </div>
             {totalPages > 1 && (
               <div className="p-4 border-t border-slate-200 flex items-center justify-between bg-slate-50">
                 <span className="text-xs font-medium text-slate-500">
